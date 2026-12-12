@@ -37,7 +37,7 @@ Refresh DATABASE_URL after port changes.
 The [Ollama local API can serve cloud models](https://docs.ollama.com/cloud).
 Use a trusted, network-isolated daemon on 127.0.0.1:11434 with
 [OLLAMA_NO_CLOUD=1 set on the server](https://docs.ollama.com/faq)
-and an already installed local qwen2.5:0.5b model. Only then enable each
+and an already installed local qwen2.5:0.5b (CLI default) or qwen3.5:9b model. Only then enable each
 worker that consumes this queue.
 
 ```bash
@@ -45,9 +45,38 @@ printf 'Say hello' | infer submit local-example --provider ollama --model qwen2.
 INFER_LOCAL_OLLAMA=1 infer worker --once
 ```
 
+For Windows Ollama from WSL, set `INFER_OLLAMA_TRANSPORT=windows` on
+the worker alongside `INFER_LOCAL_OLLAMA=1`. Use a trusted Windows
+`curl.exe` on PATH. The worker disables curl configuration, passes JSON on
+stdin and checks for HTTP 200. The default `direct` transport uses Linux
+loopback. Neither transport tries the other. Both limit each response to
+1 MiB and share one job deadline across model inspection and generation.
+
+To reproduce the **live** synthetic check from the repository root with
+the disposable DATABASE_URL above, run
+
+```bash
+INFER_LOCAL_OLLAMA=1 INFER_OLLAMA_TRANSPORT=windows uv run --locked python scripts/demo.py --live
+```
+
+This separate opt-in check uses qwen3.5:9b with thinking disabled and a
+180-second timeout. It creates a temporary schema, checks the exact synthetic
+answer, repeats submission before and after generation, checks the next poll
+and balance, then drops the schema. It prints counts and timings only alongside
+job ID, model and balance. Model output may vary. CI runs the fake demo only.
+
+**Upgrade** existing databases by stopping workers and rerunning
+`infer init --budget N` with the original capacity before restarting them.
+This adds nullable `attempts.metadata` without backfilling past calls.
+`infer show ID` includes available prompt and generation token counts,
+load, prompt evaluation, generation and total durations in nanoseconds,
+and recognized stop reasons on successful Ollama attempts. The worker
+validates the returned model against the job and discards context arrays,
+thinking text and raw provider errors.
+
 The client ignores proxy and host overrides, rejects redirects, requires
 a nonempty model_info object from /api/show and rejects remote markers before sending
-the prompt to /api/generate. Missing opt-in or a different model fails
+the prompt to /api/generate. Missing opt-in or an unlisted model fails
 closed. The flag is operator confirmation. The client cannot verify daemon
 isolation, prevent a model swap or control what a compromised daemon does.
 No automatic pulls. Keep PostgreSQL local too. Compose uses a public dev
@@ -103,7 +132,7 @@ locked dependencies online first. Checks then run with uv offline and no
 model downloads, external inference or provider credentials. This assumes a
 warm uv cache and local PostgreSQL. There is no CI network firewall.
 
-On a clean checkout of the staged files, Python 3.12.3, uv 0.11.29 and
+During the earlier audit on Python 3.12.3, uv 0.11.29 and
 PostgreSQL 17.9, Ruff passed and pytest reported **27 passed in 12.22 s**.
 The process test killed a worker during a blocked provider call, waited
 through real expiry and backoff, then observed expired and succeeded
@@ -132,7 +161,7 @@ through pg_locks and pg_blocking_pids. The audit reproduced three issues.
 Additional races cover cancellation versus completion, uncommitted refunds,
 competing recovery polls and stale failures after retry. HTTP and socket
 tests cover routing, including refused connections. The live loopback
-endpoint refused the version probe during this audit. **Live Ollama integration
-remains unverified.** No networking changes or model downloads were made.
+endpoint refused the version probe during this audit. The later Windows loopback check is recorded in
+[STATUS.md](STATUS.md). No networking changes or model downloads were made.
 Database loss, sustained load and host power failure were not tested.
 See [the specification](SPEC.md) for milestones and acceptance criteria.

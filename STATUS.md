@@ -1,16 +1,43 @@
-# Audit handoff
+# Live Ollama validation
 
-Audited 936816a against SPEC.md and README.md. Fixed lease expiry during
-blocked settlement, duplicate submission failures and budget overbooking
-under nondefault isolation, and malformed Ollama metadata acceptance.
-No schema migration is required. Restart workers to load fixes.
+A clean local clone of cb8101d passed `bash scripts/check.sh` with a fresh
+virtual environment, cached locked dependencies, Python 3.12.3, uv 0.11.29
+and disposable PostgreSQL. Ruff formatting and lint passed, 37 tests passed
+in 13.56 seconds and the fake CLI demo passed. The separate live check in
+[README.md](README.md) also passed. The clone remained clean.
 
-The clean staged checkout passed Ruff, 27 tests in 12.22 seconds and the
-CLI demo with cached dependencies offline. New PostgreSQL tests verify
-overlapping transactions by observing lock waits. See README.md for
-reproduction and findings.
+## Live observations
 
-The existing 127.0.0.1:11434 endpoint refused the probe. Live Ollama remains
-unverified. No networking changes or paid calls were made. Client routing
-tests cannot establish daemon isolation. Accounting covers synthetic units
-only. Retries restart generation and can duplicate execution.
+Windows curl from WSL reached 127.0.0.1:11434. The installed qwen3.5:9b
+tag reported digest prefix 56671c2ab938. The CLI observed job 1 queued
+with no attempts, then succeeded with one attempt. A separate CLI process
+read the exact synthetic answer 42 and the following attempt metadata.
+
+| Metric | Value |
+| --- | ---: |
+| prompt_eval_count | 21 |
+| eval_count | 3 |
+| load_duration (ns) | 6192100 |
+| prompt_eval_duration (ns) | 519748000 |
+| eval_duration (ns) | 231850000 |
+| total_duration (ns) | 761490700 |
+| done_reason | stop |
+
+Identical submissions before and after generation returned ID 1. The next
+poll claimed nothing and the saved record was unchanged. Capacity was 2,
+spent 0 and held 0. The demo removed its temporary schema after inspection.
+
+## Offline evidence and limits
+
+Mocked curl with real PostgreSQL verified connection failure requeued at
+zero cost, timeouts requeued at the full two units, and redirects, HTTP
+errors, oversized replies, invalid metrics, model mismatch and invalid
+database text failed at two units. All released the hold and saved neither
+output nor metrics. A real PostgreSQL lock wait past expiry rolled back
+the tentative metadata and charge. No daemon failures were induced.
+
+Before upgrading, rerun init with the existing capacity as documented in
+README.md. No network configuration or sibling project changed. The client
+cannot prove daemon isolation or pin the model against swaps. Timeouts
+cannot recall generation and retries may duplicate work. Accounting uses
+synthetic units only. GitHub Actions runs offline checks without a live model.
