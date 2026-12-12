@@ -18,3 +18,159 @@ def init(capacity):
         )
         if db.execute("SELECT capacity FROM budget").fetchone()["capacity"] != capacity:
             raise ValueError("budget already initialized with another capacity")
+
+
+def submit(
+    key,
+    prompt,
+    provider="fake",
+    model="local",
+    ceiling=2,
+    max_attempts=1,
+    timeout_seconds=30,
+):
+    request = {
+        "key": key,
+        "prompt": prompt,
+        "provider": provider,
+        "model": model,
+        "ceiling": ceiling,
+        "max_attempts": max_attempts,
+        "timeout_seconds": timeout_seconds,
+    }
+    with connect() as db:
+        db.execute(
+            """INSERT INTO jobs(key,prompt,provider,model,ceiling,max_attempts,timeout_seconds)
+                   VALUES (%(key)s,%(prompt)s,%(provider)s,%(model)s,%(ceiling)s,%(max_attempts)s,%(timeout_seconds)s)
+                   ON CONFLICT (key) DO NOTHING""",
+            request,
+        )
+        job = db.execute("SELECT * FROM jobs WHERE key=%s", (key,)).fetchone()
+        if any(job[k] != v for k, v in request.items()):
+            raise ValueError("key reused with different request")
+        return job["id"]
+
+
+def inspect(job_id):
+    with connect() as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        job = db.execute("SELECT * FROM jobs WHERE id=%s", (job_id,)).fetchone()
+        if not job:
+            raise ValueError("unknown job")
+        del job["prompt"]
+        job["attempts"] = db.execute(
+            "SELECT * FROM attempts WHERE job=%s ORDER BY generation", (job_id,)
+        ).fetchall()
+        return job
+
+
+def _balance(db):
+    return db.execute("""SELECT capacity,
+        COALESCE(sum(charged),0)::bigint AS spent,
+        COALESCE(sum(reserved) FILTER (WHERE charged IS NULL),0)::bigint AS held
+        FROM budget LEFT JOIN attempts ON true GROUP BY capacity""").fetchone()
+
+
+def balance():
+    with connect() as db:
+        return _balance(db)
+
+
+def _settle(db, job, outcome, cost=None, result=None, retry=False):
+    # Caller holds the job lock. Unknown usage consumes the entire reservation.
+    if cost is None:
+        cost = job["ceiling"]
+    if outcome in ("succeeded", "cancelled"):
+        state = outcome
+    elif retry and job["generation"] < job["max_attempts"]:
+        state = "queued"
+    else:
+        state = "failed"
+    db.execute(
+        """UPDATE attempts SET finished=clock_timestamp(),outcome=%s,charged=%s
+               WHERE job=%s AND generation=%s""",
+        (outcome, cost, job["id"], job["generation"]),
+    )
+    db.execute(
+        """UPDATE jobs SET state=%s, expires=NULL, reason=%s, result=%s,
+               available=clock_timestamp()+make_interval(secs=>least(60,1 << (generation-1)))
+               WHERE id=%s""",
+        (state, None if result is not None else outcome, result, job["id"]),
+    )
+
+
+def claim():
+    with connect() as db:
+        # Serialize new holds. Settlements only decrease total commitments.
+        db.execute("SELECT singleton FROM budget FOR UPDATE")
+        for job in db.execute("""SELECT * FROM jobs WHERE state='running' AND expires<=clock_timestamp()
+                              ORDER BY expires LIMIT 100 FOR UPDATE SKIP LOCKED""").fetchall():
+            _settle(db, job, "expired", retry=True)
+        b = _balance(db)
+        remaining = b["capacity"] - b["spent"]
+        free = remaining - b["held"]
+        # Skip temporarily unaffordable jobs, fail permanently unaffordable ones.
+        while True:
+            job = db.execute(
+                """SELECT * FROM jobs WHERE state='queued' AND available<=clock_timestamp()
+                            AND (ceiling<=%s OR ceiling>%s)
+                            ORDER BY available,id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+                (free, remaining),
+            ).fetchone()
+            if job is None:
+                return None
+            if job["ceiling"] <= free:
+                break
+            db.execute(
+                "UPDATE jobs SET state='failed', reason='budget' WHERE id=%s",
+                (job["id"],),
+            )
+        job = db.execute(
+            """UPDATE jobs SET state='running', generation=generation+1,reason=NULL,
+                        expires=clock_timestamp()+make_interval(secs=>timeout_seconds+5)
+                        WHERE id=%s RETURNING *""",
+            (job["id"],),
+        ).fetchone()
+        db.execute(
+            "INSERT INTO attempts(job,generation,reserved) VALUES (%s,%s,%s)",
+            (job["id"], job["generation"], job["ceiling"]),
+        )
+        return job
+
+
+def finish(ticket, outcome, cost=None, result=None):
+    if outcome not in ("succeeded", "transient", "timeout", "error"):
+        raise ValueError("invalid outcome")
+    with connect() as db:
+        job = db.execute(
+            "SELECT * FROM jobs WHERE id=%s FOR UPDATE", (ticket["id"],)
+        ).fetchone()
+        if job["state"] != "running" or job["generation"] != ticket["generation"]:
+            return False
+        if not db.execute(
+            "SELECT clock_timestamp() < %s AS valid", (job["expires"],)
+        ).fetchone()["valid"]:
+            return False
+        _settle(
+            db, job, outcome, cost, result, retry=outcome in ("transient", "timeout")
+        )
+        return True
+
+
+def cancel(job_id):
+    with connect() as db:
+        job = db.execute(
+            "SELECT * FROM jobs WHERE id=%s FOR UPDATE", (job_id,)
+        ).fetchone()
+        if not job:
+            raise ValueError("unknown job")
+        if job["state"] == "running":
+            _settle(db, job, "cancelled")
+        elif job["state"] == "queued":
+            db.execute(
+                "UPDATE jobs SET state='cancelled',reason='cancelled' WHERE id=%s",
+                (job_id,),
+            )
+        else:
+            return False
+        return True
