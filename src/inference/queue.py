@@ -6,7 +6,10 @@ from psycopg.rows import dict_row
 
 
 def connect():
-    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
+    db = psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
+    # A statement after a uniqueness or budget lock wait needs a fresh snapshot.
+    db.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+    return db
 
 
 def init(capacity):
@@ -91,12 +94,24 @@ def _settle(db, job, outcome, cost=None, result=None, retry=False):
                WHERE job=%s AND generation=%s""",
         (outcome, cost, job["id"], job["generation"]),
     )
-    db.execute(
+    # The attempt update can block past expiry. Fence the final job write
+    # and roll back the tentative charge if the worker has lost its lease.
+    changed = db.execute(
         """UPDATE jobs SET state=%s, expires=NULL, reason=%s, result=%s,
                available=clock_timestamp()+make_interval(secs=>least(60,1 << (generation-1)))
-               WHERE id=%s""",
-        (state, None if result is not None else outcome, result, job["id"]),
+               WHERE id=%s AND (%s OR expires > clock_timestamp())""",
+        (
+            state,
+            None if result is not None else outcome,
+            result,
+            job["id"],
+            outcome in ("expired", "cancelled"),
+        ),
     )
+    if not changed.rowcount:
+        db.rollback()
+        return False
+    return True
 
 
 def claim():
@@ -151,10 +166,9 @@ def finish(ticket, outcome, cost=None, result=None):
             "SELECT clock_timestamp() < %s AS valid", (job["expires"],)
         ).fetchone()["valid"]:
             return False
-        _settle(
+        return _settle(
             db, job, outcome, cost, result, retry=outcome in ("transient", "timeout")
         )
-        return True
 
 
 def cancel(job_id):

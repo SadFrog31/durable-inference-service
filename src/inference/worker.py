@@ -41,7 +41,12 @@ def generate(job):
         raise ValueError("local model disabled")
     timeout = job["timeout_seconds"]
     info = _post("/api/show", {"model": model}, timeout)
-    if not info.get("model_info") or "remote_host" in info or "remote_model" in info:
+    if (
+        not isinstance(info.get("model_info"), dict)
+        or not info["model_info"]
+        or "remote_host" in info
+        or "remote_model" in info
+    ):
         raise ValueError("local model required")
     data = _post(
         "/api/generate",

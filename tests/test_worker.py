@@ -126,3 +126,30 @@ def test_no_fallback(database, local, reply):
     assert q.inspect(jid)["state"] == "failed"
     assert local.call_count == 1
     assert "secret" not in str(local.return_value.request.call_args)
+
+
+@pytest.mark.parametrize("metadata", ["invalid", ["invalid"]])
+def test_malformed_metadata_never_releases_prompt(local, metadata):
+    local.return_value.getresponse.side_effect = [
+        response({"model_info": metadata}),
+        response({"done": True, "response": "unexpected"}),
+    ]
+    with pytest.raises(ValueError):
+        worker.generate(ollama())
+    assert local.call_count == 1
+    assert "secret" not in str(local.return_value.request.call_args)
+
+
+def test_refused_connection_retries_only_loopback(database, monkeypatch):
+    monkeypatch.setenv("INFER_LOCAL_OLLAMA", "1")
+    monkeypatch.setenv("OLLAMA_HOST", "https://invalid")
+    monkeypatch.setenv("HTTP_PROXY", "http://invalid")
+    connect = Mock(side_effect=ConnectionRefusedError)
+    monkeypatch.setattr("socket.create_connection", connect)
+    jid = q.submit("refused", **ollama(), max_attempts=2)
+    assert worker.once()
+    advance()
+    assert worker.once()
+    assert q.inspect(jid)["state"] == "failed"
+    assert q.balance() == {"capacity": 10, "spent": 0, "held": 0}
+    assert [c.args[0] for c in connect.call_args_list] == [("127.0.0.1", 11434)] * 2

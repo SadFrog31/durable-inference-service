@@ -1,16 +1,16 @@
-# Handoff
+# Audit handoff
 
-All four milestones implemented. A fresh checkout passed Ruff, 17 PostgreSQL
-and provider tests, and the CLI demo with cached dependencies offline.
-See README.md for commands and measurements. Docker and loopback checks
-needed access outside the restricted sandbox.
+Audited 936816a against SPEC.md and README.md. Fixed lease expiry during
+blocked settlement, duplicate submission failures and budget overbooking
+under nondefault isolation, and malformed Ollama metadata acceptance.
+No schema migration is required. Restart workers to load fixes.
 
-Use the fake provider for a zero-cost demonstration. Ollama is opt-in and
-tested with mocked HTTP only. Confirm a trusted isolated daemon before use.
-The development database persists in a Compose volume. Run continuous workers
-for recovery. One attempt is the default, so request two or more for retries.
+The clean staged checkout passed Ruff, 27 tests in 12.22 seconds and the
+CLI demo with cached dependencies offline. New PostgreSQL tests verify
+overlapping transactions by observing lock waits. See README.md for
+reproduction and findings.
 
-The budget is synthetic. Unknown outcomes consume the reservation and may
-duplicate execution on retry. For larger workloads, measure claim contention
-and ledger growth. Before handling sensitive production traffic, address
-access control, storage protection and retention.
+The existing 127.0.0.1:11434 endpoint refused the probe. Live Ollama remains
+unverified. No networking changes or paid calls were made. Client routing
+tests cannot establish daemon isolation. Accounting covers synthetic units
+only. Retries restart generation and can duplicate execution.

@@ -45,8 +45,8 @@ printf 'Say hello' | infer submit local-example --provider ollama --model qwen2.
 INFER_LOCAL_OLLAMA=1 infer worker --once
 ```
 
-The client ignores proxy and host overrides, rejects redirects, checks
-/api/show for model metadata and rejects remote markers before sending
+The client ignores proxy and host overrides, rejects redirects, requires
+a nonempty model_info object from /api/show and rejects remote markers before sending
 the prompt to /api/generate. Missing opt-in or a different model fails
 closed. The flag is operator confirmation. The client cannot verify daemon
 isolation, prevent a model swap or control what a compromised daemon does.
@@ -60,8 +60,9 @@ retention policy, encrypted storage or authentication layer is provided.
 - Submission inserts a unique key and immutable request. A claim locks the
   singleton budget row, reaps up to 100 expired leases, selects eligible work
   with FOR UPDATE SKIP LOCKED, increments generation and inserts an attempt.
-  The transaction commits before generation. Use PostgreSQL's default READ
-  COMMITTED isolation so a waiting claimant sees previous reservations.
+  The transaction commits before generation. The queue explicitly uses READ COMMITTED
+  for writes so waiting claimants see committed holds and duplicate inserts
+  see the winning request. Inspection uses a repeatable snapshot.
 - Every unfinished attempt holds its ceiling. A claim requires spent + held +
   ceiling <= capacity. Temporary contention leaves work queued. If even
   releasing all holds cannot help, the job fails with reason budget.
@@ -71,7 +72,9 @@ retention policy, encrypted storage or authentication layer is provided.
 - The worker uses a main-thread Unix alarm (1–3600 seconds, default 30).
   The fixed lease adds five seconds for settlement. No renewal. The database
   checks state, generation and server time under the job lock before accepting
-  completion. Cancellation takes the same lock and invalidates running work.
+  completion. If the attempt update blocks past expiry, the final job update
+  rejects the completion and rolls back its charge. Cancellation takes the
+  same lock and invalidates running work.
 - Default one attempt. Opt into up to ten total attempts. Connection refusal
   costs zero. Refusal, timeout and expiry can retry after 1, 2, 4, … seconds
   capped at 60. Other handled provider errors fail immediately. Running
@@ -101,7 +104,7 @@ model downloads, external inference or provider credentials. This assumes a
 warm uv cache and local PostgreSQL. There is no CI network firewall.
 
 On a clean checkout of the staged files, Python 3.12.3, uv 0.11.29 and
-PostgreSQL 17.9, Ruff passed and pytest reported **17 passed in 10.14 s**.
+PostgreSQL 17.9, Ruff passed and pytest reported **27 passed in 12.22 s**.
 The process test killed a worker during a blocked provider call, waited
 through real expiry and backoff, then observed expired and succeeded
 attempts costing three units together. Other tests advance database timestamps
@@ -112,7 +115,24 @@ held eight of ten units. The installed CLI demo printed
 {"result": "fake: hello", "second": "budget", "capacity": 2, "spent": 1, "held": 0}
 ```
 
-The initial sandbox denied Docker and loopback access. Verification succeeded
-with local access enabled. Ollama HTTP was mocked. Live model performance,
-database loss, sustained load and host power failure were not tested.
+### Audit of 936816a
+
+The original thread-pool tests used PostgreSQL but did not guarantee overlap.
+The contention tests now hold specific row locks and observe blocked sessions
+through pg_locks and pg_blocking_pids. The audit reproduced three issues.
+
+- A worker that could finalize after its attempt update waited past expiry.
+  The fixed transaction leaves the full hold for recovery.
+- Duplicate submission serialization failures and 12 units reserved against
+  a 10-unit cap with a nondefault REPEATABLE READ database setting. Under
+  the same conditions only six units are now held.
+- Non-object model metadata that allowed the client to send a prompt to the
+  loopback daemon. Malformed strings and lists now stop before generation.
+
+Additional races cover cancellation versus completion, uncommitted refunds,
+competing recovery polls and stale failures after retry. HTTP and socket
+tests cover routing, including refused connections. The live loopback
+endpoint refused the version probe during this audit. **Live Ollama integration
+remains unverified.** No networking changes or model downloads were made.
+Database loss, sustained load and host power failure were not tested.
 See [the specification](SPEC.md) for milestones and acceptance criteria.
