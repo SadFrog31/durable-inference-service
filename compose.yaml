@@ -1,0 +1,16 @@
+services:
+  db:
+    image: postgres:17.9-bookworm
+    environment:
+      POSTGRES_PASSWORD: local-dev-only
+    ports:
+      - "127.0.0.1::5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+volumes:
+  data:
