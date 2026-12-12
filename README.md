@@ -1,2 +1,118 @@
-# durable-inference-service
-Local-first inference jobs with crash recovery, privacy controls, and budget enforcement.
+# Durable Inference Service
+
+A CLI and polling worker for one trusted local installation. PostgreSQL holds
+the queue, attempt history, results and a shared synthetic spending limit.
+The default provider echoes synthetic input deterministically. There is no
+paid provider or external fallback.
+
+## Run locally
+
+Use Linux, Python 3.12, uv and Docker Compose v2. From the repository root
+in Bash, start a development database and install the locked environment.
+
+```bash
+docker compose up -d --wait
+export DATABASE_URL="postgresql://postgres:local-dev-only@$(docker compose port db 5432)/postgres"
+uv sync --locked
+source .venv/bin/activate
+infer init --budget 10
+printf 'hello' | infer submit example --ceiling 2 --max-attempts 2 --timeout-seconds 10
+infer worker --once
+infer show 1
+infer balance
+```
+
+Use the returned numeric ID in place of 1 on an existing database.
+Repeat the same submit command for the same ID. Changing any input, including
+stdin whitespace, under that key is an error. Use a fresh key for a new job.
+Run `infer worker` in one or more processes for continuous polling.
+`--once` polls once and can return before a retry becomes eligible.
+Use `infer cancel 1` for queued or running work. Terminal jobs stay terminal.
+`infer init` accepts the same capacity on repeat. There is no reset or refill.
+`docker compose stop` stops the database and preserves its named volume.
+Refresh DATABASE_URL after port changes.
+
+### Optional local Ollama
+
+The [Ollama local API can serve cloud models](https://docs.ollama.com/cloud).
+Use a trusted, network-isolated daemon on 127.0.0.1:11434 with
+[OLLAMA_NO_CLOUD=1 set on the server](https://docs.ollama.com/faq)
+and an already installed local qwen2.5:0.5b model. Only then enable each
+worker that consumes this queue.
+
+```bash
+printf 'Say hello' | infer submit local-example --provider ollama --model qwen2.5:0.5b --timeout-seconds 120
+INFER_LOCAL_OLLAMA=1 infer worker --once
+```
+
+The client ignores proxy and host overrides, rejects redirects, checks
+/api/show for model metadata and rejects remote markers before sending
+the prompt to /api/generate. Missing opt-in or a different model fails
+closed. The flag is operator confirmation. The client cannot verify daemon
+isolation, prevent a model swap or control what a compromised daemon does.
+No automatic pulls. Keep PostgreSQL local too. Compose uses a public dev
+password and loopback binding. Prompts and outputs persist in plaintext,
+and show includes output that may repeat the prompt. No tenant isolation,
+retention policy, encrypted storage or authentication layer is provided.
+
+## Execution and accounting
+
+- Submission inserts a unique key and immutable request. A claim locks the
+  singleton budget row, reaps up to 100 expired leases, selects eligible work
+  with FOR UPDATE SKIP LOCKED, increments generation and inserts an attempt.
+  The transaction commits before generation. Use PostgreSQL's default READ
+  COMMITTED isolation so a waiting claimant sees previous reservations.
+- Every unfinished attempt holds its ceiling. A claim requires spent + held +
+  ceiling <= capacity. Temporary contention leaves work queued. If even
+  releasing all holds cannot help, the job fails with reason budget.
+  Settlement atomically replaces a hold with a charge between zero and its
+  ceiling. Fake success costs min(1, ceiling), Ollama success costs zero.
+  Zero ceilings are permitted. These units do not measure tokens or currency.
+- The worker uses a main-thread Unix alarm (1–3600 seconds, default 30).
+  The fixed lease adds five seconds for settlement. No renewal. The database
+  checks state, generation and server time under the job lock before accepting
+  completion. Cancellation takes the same lock and invalidates running work.
+- Default one attempt. Opt into up to ten total attempts. Connection refusal
+  costs zero. Refusal, timeout and expiry can retry after 1, 2, 4, … seconds
+  capped at 60. Other handled provider errors fail immediately. Running
+  cancellation, errors, timeouts and expired attempts consume the entire
+  hold conservatively, even if execution never began. Queued cancellation
+  incurs no new cost. Polling drives recovery. Restart exited workers after
+  infrastructure errors.
+- A crash after execution but before commit leaves the outcome unknown.
+  Cancellation and timeouts cannot recall work already sent. A retry restarts
+  generation from the original input and may overlap or duplicate execution.
+  Fencing protects database results only. A future billed adapter could incur
+  duplicate charges and would need enforceable per-call bounds and usage
+  reconciliation. No token continuation or exactly-once execution.
+- One generation step needs only one database transaction boundary for
+  reservations and claims. Temporal would add an orchestration service for
+  this small workflow. A routing gateway alone would still require durable
+  job state and atomic accounting. The tradeoffs are serialized claims,
+  scanning attempt history for balances and no general workflow engine.
+
+## Verification
+
+With the development DATABASE_URL exported, run `bash scripts/check.sh`.
+Use a disposable database with schema creation privileges. Tests and demo
+create and drop uniquely named schemas. CI provisions PostgreSQL and installs
+locked dependencies online first. Checks then run with uv offline and no
+model downloads, external inference or provider credentials. This assumes a
+warm uv cache and local PostgreSQL. There is no CI network firewall.
+
+On a clean checkout of the staged files, Python 3.12.3, uv 0.11.29 and
+PostgreSQL 17.9, Ruff passed and pytest reported **17 passed in 10.14 s**.
+The process test killed a worker during a blocked provider call, waited
+through real expiry and backoff, then observed expired and succeeded
+attempts costing three units together. Other tests advance database timestamps
+for fencing and retry cases. Eight competing claims with four-unit ceilings
+held eight of ten units. The installed CLI demo printed
+
+```json
+{"result": "fake: hello", "second": "budget", "capacity": 2, "spent": 1, "held": 0}
+```
+
+The initial sandbox denied Docker and loopback access. Verification succeeded
+with local access enabled. Ollama HTTP was mocked. Live model performance,
+database loss, sustained load and host power failure were not tested.
+See [the specification](SPEC.md) for milestones and acceptance criteria.
