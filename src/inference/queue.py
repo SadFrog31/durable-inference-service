@@ -3,6 +3,7 @@ from pathlib import Path
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 
 def connect():
@@ -79,7 +80,7 @@ def balance():
         return _balance(db)
 
 
-def _settle(db, job, outcome, cost=None, result=None, retry=False):
+def _settle(db, job, outcome, cost=None, result=None, metadata=None, retry=False):
     # Caller holds the job lock. Unknown usage consumes the entire reservation.
     if cost is None:
         cost = job["ceiling"]
@@ -90,9 +91,15 @@ def _settle(db, job, outcome, cost=None, result=None, retry=False):
     else:
         state = "failed"
     db.execute(
-        """UPDATE attempts SET finished=clock_timestamp(),outcome=%s,charged=%s
+        """UPDATE attempts SET finished=clock_timestamp(),outcome=%s,charged=%s,metadata=%s
                WHERE job=%s AND generation=%s""",
-        (outcome, cost, job["id"], job["generation"]),
+        (
+            outcome,
+            cost,
+            Jsonb(metadata) if metadata else None,
+            job["id"],
+            job["generation"],
+        ),
     )
     # The attempt update can block past expiry. Fence the final job write
     # and roll back the tentative charge if the worker has lost its lease.
@@ -153,7 +160,7 @@ def claim():
         return job
 
 
-def finish(ticket, outcome, cost=None, result=None):
+def finish(ticket, outcome, cost=None, result=None, metadata=None):
     if outcome not in ("succeeded", "transient", "timeout", "error"):
         raise ValueError("invalid outcome")
     with connect() as db:
@@ -167,7 +174,13 @@ def finish(ticket, outcome, cost=None, result=None):
         ).fetchone()["valid"]:
             return False
         return _settle(
-            db, job, outcome, cost, result, retry=outcome in ("transient", "timeout")
+            db,
+            job,
+            outcome,
+            cost,
+            result,
+            metadata,
+            retry=outcome in ("transient", "timeout"),
         )
 
 

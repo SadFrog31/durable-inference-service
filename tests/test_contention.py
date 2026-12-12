@@ -69,7 +69,9 @@ def test_lease_expires_while_settlement_blocked(database):
     with ThreadPoolExecutor(1) as pool:
         with q.connect() as db:
             db.execute("SELECT * FROM attempts FOR UPDATE")
-            future = pool.submit(q.finish, ticket, "succeeded", 0, "late")
+            future = pool.submit(
+                q.finish, ticket, "succeeded", 0, "late", {"eval_count": 1}
+            )
             wait_for_waiters(db, 1)
             db.execute(
                 "SELECT pg_sleep(greatest(0,extract(epoch FROM expires-clock_timestamp()))) FROM jobs"
@@ -77,6 +79,7 @@ def test_lease_expires_while_settlement_blocked(database):
         assert future.result() is False
     assert q.balance() == {"capacity": 10, "spent": 0, "held": 2}
     assert q.inspect(jid)["attempts"][0]["outcome"] is None
+    assert q.inspect(jid)["attempts"][0]["metadata"] is None
     assert q.claim() is None
     assert q.inspect(jid)["state"] == "queued"
     assert q.balance() == {"capacity": 10, "spent": 2, "held": 0}

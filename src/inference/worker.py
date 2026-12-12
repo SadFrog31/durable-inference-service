@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import signal
+import subprocess
 import time
 
 from inference import queue
@@ -11,31 +12,100 @@ class Transient(Exception):
     """Known rejection before execution."""
 
 
-def _post(path, body, timeout):
+MAX_BYTES = 1048576
+
+
+def _windows_post(path, payload, timeout):
+    # Disable curlrc before all other flags. No redirects, proxies or shell.
+    cmd = [
+        "curl.exe",
+        "--disable",
+        "--noproxy",
+        "*",
+        "--silent",
+        "--max-time",
+        str(timeout),
+        "--max-filesize",
+        str(MAX_BYTES),
+        "--header",
+        "Content-Type: application/json",
+        "--data-binary",
+        "@-",
+        "--write-out",
+        "%{http_code}",
+        "http://127.0.0.1:11434" + path,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, check=False, input=payload, capture_output=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError from None
+    if proc.returncode == 28:
+        raise TimeoutError
+    if proc.returncode == 7:
+        raise ConnectionRefusedError
+    if proc.returncode or proc.stdout[-3:] != b"200":
+        raise ValueError("local provider rejected request")
+    return proc.stdout[:-3]
+
+
+def _direct_post(path, payload, timeout):
     # Direct connection ignores proxy and Ollama host environment variables.
     conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=timeout)
     try:
-        conn.request(
-            "POST", path, json.dumps(body), {"Content-Type": "application/json"}
-        )
+        conn.request("POST", path, payload, {"Content-Type": "application/json"})
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError("local provider rejected request")
-        data = json.loads(response.read())
-        if not isinstance(data, dict) or "error" in data:
-            raise ValueError("invalid response")
-        return data
+        return response.read(MAX_BYTES + 1)
     finally:
         conn.close()
 
 
+def _post(path, body, timeout):
+    if path not in ("/api/show", "/api/generate"):
+        raise ValueError("invalid endpoint")
+    transport = os.getenv("INFER_OLLAMA_TRANSPORT", "direct")
+    post = {"direct": _direct_post, "windows": _windows_post}.get(transport)
+    if post is None:
+        raise ValueError("invalid transport")
+    raw = post(path, json.dumps(body).encode(), timeout)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("oversized response")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or "error" in data:
+        raise ValueError("invalid response")
+    return data
+
+
+def _metadata(data):
+    metrics = {}
+    for key in (
+        "prompt_eval_count",
+        "eval_count",
+        "total_duration",
+        "load_duration",
+        "prompt_eval_duration",
+        "eval_duration",
+    ):
+        if key in data:
+            value = data[key]
+            if type(value) is not int or not 0 <= value < 2**63:
+                raise ValueError("invalid metric")
+            metrics[key] = value
+    if data.get("done_reason") in ("stop", "length"):
+        metrics["done_reason"] = data["done_reason"]
+    return metrics
+
+
 def generate(job):
     if job["provider"] == "fake":
-        return "fake: " + job["prompt"], min(1, job["ceiling"])
+        return "fake: " + job["prompt"], min(1, job["ceiling"]), None
     model = job["model"]
     if (
         job["provider"] != "ollama"
-        or model != "qwen2.5:0.5b"
+        or model not in ("qwen2.5:0.5b", "qwen3.5:9b")
         or os.getenv("INFER_LOCAL_OLLAMA") != "1"
     ):
         raise ValueError("local model disabled")
@@ -48,14 +118,20 @@ def generate(job):
         or "remote_model" in info
     ):
         raise ValueError("local model required")
-    data = _post(
-        "/api/generate",
-        {"model": model, "prompt": job["prompt"], "stream": False},
-        timeout,
-    )
-    if data.get("done") is not True or not isinstance(data.get("response"), str):
-        raise ValueError("incomplete generation")
-    return data["response"], 0
+    body = {"model": model, "prompt": job["prompt"], "stream": False}
+    if model == "qwen3.5:9b":
+        body["think"] = False
+    data = _post("/api/generate", body, timeout)
+    result = data.get("response")
+    if (
+        data.get("done") is not True
+        or data.get("model") != model
+        or not isinstance(result, str)
+        or "\x00" in result
+    ):
+        raise ValueError("invalid generation")
+    result.encode("utf-8")  # Reject unpaired surrogates before PostgreSQL settlement.
+    return result, 0, _metadata(data)
 
 
 def _deadline(*_):
@@ -70,7 +146,7 @@ def once():
     try:
         try:
             signal.alarm(job["timeout_seconds"])
-            result, cost = generate(job)
+            result, cost, metadata = generate(job)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
@@ -81,7 +157,7 @@ def once():
     except (ValueError, OSError, http.client.HTTPException):
         queue.finish(job, "error")
     else:
-        queue.finish(job, "succeeded", cost, result)
+        queue.finish(job, "succeeded", cost, result, metadata)
     return True
 
 

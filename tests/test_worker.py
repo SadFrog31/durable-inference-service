@@ -68,6 +68,7 @@ def test_retry_limit(database, monkeypatch):
 
 @pytest.fixture
 def local(monkeypatch):
+    monkeypatch.delenv("INFER_OLLAMA_TRANSPORT", raising=False)
     monkeypatch.setenv("INFER_LOCAL_OLLAMA", "1")
     monkeypatch.setenv("HTTP_PROXY", "http://invalid")
     monkeypatch.setenv("OLLAMA_HOST", "https://invalid")
@@ -94,9 +95,9 @@ def response(data, status=200):
 def test_loopback(local):
     local.return_value.getresponse.side_effect = [
         response({"model_info": {"x": 1}}),
-        response({"done": True, "response": "ok"}),
+        response({"done": True, "response": "ok", "model": ollama()["model"]}),
     ]
-    assert worker.generate(ollama()) == ("ok", 0)
+    assert worker.generate(ollama()) == ("ok", 0, {})
     assert len(local.call_args_list) == 2
     assert all(call.args == ("127.0.0.1", 11434) for call in local.call_args_list)
     assert local.return_value.request.call_args.args[1] == "/api/generate"
@@ -141,6 +142,7 @@ def test_malformed_metadata_never_releases_prompt(local, metadata):
 
 
 def test_refused_connection_retries_only_loopback(database, monkeypatch):
+    monkeypatch.delenv("INFER_OLLAMA_TRANSPORT", raising=False)
     monkeypatch.setenv("INFER_LOCAL_OLLAMA", "1")
     monkeypatch.setenv("OLLAMA_HOST", "https://invalid")
     monkeypatch.setenv("HTTP_PROXY", "http://invalid")
@@ -153,3 +155,92 @@ def test_refused_connection_retries_only_loopback(database, monkeypatch):
     assert q.inspect(jid)["state"] == "failed"
     assert q.balance() == {"capacity": 10, "spent": 0, "held": 0}
     assert [c.args[0] for c in connect.call_args_list] == [("127.0.0.1", 11434)] * 2
+
+
+def curl_reply(data, status=200, code=0):
+    return Mock(
+        returncode=code, stdout=json.dumps(data).encode() + str(status).encode()
+    )
+
+
+MODEL = "qwen3.5:9b"
+SUCCESS = {"done": True, "model": MODEL, "response": "42"}
+
+
+@pytest.fixture
+def windows(database, local, monkeypatch):
+    monkeypatch.setenv("INFER_OLLAMA_TRANSPORT", "windows")
+    run = Mock()
+    monkeypatch.setattr(worker.subprocess, "run", run)
+    yield run
+    local.assert_not_called()
+
+
+def test_windows_success(windows):
+    metrics = {
+        "prompt_eval_count": 8,
+        "eval_count": 1,
+        "total_duration": 200,
+        "eval_duration": 3,
+        "prompt_eval_duration": 10,
+        "load_duration": 5,
+        "done_reason": "stop",
+    }
+    windows.side_effect = [
+        curl_reply({"model_info": {"x": 1}}),
+        curl_reply(SUCCESS | metrics | {"thinking": "hidden", "context": [42]}),
+    ]
+    request = ollama() | {"model": MODEL}
+    jid = q.submit("windows", **request)
+    assert worker.once()
+    assert q.submit("windows", **request) == jid
+    assert not worker.once()
+    job = q.inspect(jid)
+    assert job["result"] == "42" and "prompt" not in job
+    (attempt,) = job["attempts"]
+    assert attempt["metadata"] == metrics and attempt["charged"] == 0
+    assert q.balance() == {"capacity": 10, "spent": 0, "held": 0}
+    assert windows.call_count == 2
+    for call, endpoint in zip(windows.call_args_list, ("show", "generate")):
+        (cmd,) = call.args
+        assert cmd[:4] == ["curl.exe", "--disable", "--noproxy", "*"]
+        assert cmd[-1] == "http://127.0.0.1:11434/api/" + endpoint
+        assert "secret" not in str(cmd) and "@-" in cmd
+        assert not call.kwargs.get("shell") and call.kwargs["capture_output"]
+        assert call.kwargs["timeout"] == 2
+        body = {"model": MODEL}
+        if endpoint == "generate":
+            body.update(prompt="secret", stream=False, think=False)
+        assert json.loads(call.kwargs["input"]) == body
+
+
+@pytest.mark.parametrize(
+    "reply,reason,charge",
+    [
+        (curl_reply({}, code=7), "transient", 0),
+        (curl_reply({}, code=28), "timeout", 2),
+        (worker.subprocess.TimeoutExpired("curl.exe", 2), "timeout", 2),
+        (curl_reply(SUCCESS, 302), "error", 2),
+        (curl_reply({"error": "secret"}, 500), "error", 2),
+        (curl_reply(SUCCESS | {"eval_count": True}), "error", 2),
+        (curl_reply(SUCCESS | {"model": "wrong"}), "error", 2),
+        (
+            curl_reply(SUCCESS | {"response": "\x00"}),
+            "error",
+            2,
+        ),
+        (curl_reply(SUCCESS | {"response": "x" * worker.MAX_BYTES}), "error", 2),
+    ],
+)
+def test_windows_failure(windows, reply, reason, charge):
+    windows.side_effect = [curl_reply({"model_info": {"x": 1}}), reply]
+    jid = q.submit("err", **(ollama() | {"model": MODEL}), max_attempts=2)
+    assert worker.once()
+    job = q.inspect(jid)
+    assert job["state"] == ("failed" if reason == "error" else "queued")
+    assert job["reason"] == reason and job["result"] is None
+    (attempt,) = job["attempts"]
+    assert attempt["metadata"] is None and attempt["outcome"] == reason
+    assert attempt["charged"] == charge
+    assert q.balance() == {"capacity": 10, "spent": charge, "held": 0}
+    assert "secret" not in str(job)

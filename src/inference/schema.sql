@@ -38,3 +38,7 @@ CREATE TABLE IF NOT EXISTS attempts (
     CHECK ((finished IS NULL) = (outcome IS NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_active ON attempts (job) WHERE finished IS NULL;
+
+ALTER TABLE attempts ADD COLUMN IF NOT EXISTS metadata jsonb
+    CHECK (metadata IS NULL OR (outcome IS NOT DISTINCT FROM 'succeeded'
+                               AND jsonb_typeof(metadata) = 'object'));
