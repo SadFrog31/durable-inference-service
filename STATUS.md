@@ -44,4 +44,15 @@ synthetic units only. GitHub Actions runs offline checks without a live model.
 
 ## Native HTTP framing review
 
-The native client now checks the declared length before and after the bounded read. Socket fixtures cover exact, oversized, short, chunked and close-delimited replies. A simulated short generation reaches error settlement with no cost override. Local database and crash tests remain unverified in this review because Docker socket access was denied and a disposable PostgreSQL server was unavailable. The earlier results above describe a different revision.
+The native client now checks the declared length before and after the bounded read. Socket fixtures cover exact, oversized, short, chunked and close-delimited replies. A simulated short generation reaches error settlement with no cost override.
+
+The restricted Codex review could not run the database and crash tests
+because Docker socket access was denied and no disposable PostgreSQL
+server was available.
+
+### User verification of `7c32490`
+
+The user later ran the checks in their Ubuntu/WSL terminal. All 45 tests
+passed in 13.24 seconds against disposable PostgreSQL. Ruff lint and
+formatting checks passed, as did the fake-provider database demo. The
+user removed the separate Compose container, network and volume.
