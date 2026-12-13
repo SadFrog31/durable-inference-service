@@ -1,3 +1,4 @@
+import http.client
 import json
 import multiprocessing
 import time
@@ -87,7 +88,7 @@ def ollama():
 
 
 def response(data, status=200):
-    obj = Mock(status=status)
+    obj = Mock(status=status, length=None)
     obj.read.return_value = json.dumps(data).encode()
     return obj
 
@@ -244,3 +245,69 @@ def test_windows_failure(windows, reply, reason, charge):
     assert attempt["charged"] == charge
     assert q.balance() == {"capacity": 10, "spent": charge, "held": 0}
     assert "secret" not in str(job)
+
+
+@pytest.mark.parametrize(
+    "headers,body,error",
+    [
+        (b"Content-Length: 12", b"{}", ValueError),
+        (b"Content-Length: 1048577", b"{}", ValueError),
+        (b"Content-Length: 2", b"{}", None),
+        (b"Content-Length: 1048576", b"{}" + b" " * 1048574, None),
+        (b"Transfer-Encoding: chunked", b"2\r\n{}\r\n0\r\n\r\n", None),
+        (b"Transfer-Encoding: chunked", b"2\r\n{}\r\n", http.client.IncompleteRead),
+        (b"Connection: close", b"{}", None),
+    ],
+    ids=[
+        "short",
+        "oversized",
+        "complete",
+        "limit",
+        "chunked",
+        "truncated_chunk",
+        "eof",
+    ],
+)
+def test_native_framing(headers, body, error):
+    from io import BytesIO
+    from unittest.mock import patch
+
+    def request():
+        return json.loads(worker._direct_post("/api/show", b"{}", 2))
+
+    with patch("socket.create_connection") as connect:
+        connect.return_value.makefile.return_value = BytesIO(
+            b"HTTP/1.1 200 OK\r\n" + headers + b"\r\n\r\n" + body
+        )
+        if error:
+            with pytest.raises(error):
+                request()
+        else:
+            assert request() == {}
+
+
+def test_short_generation_settles_as_error(monkeypatch):
+    from io import BytesIO
+
+    job = ollama()
+    monkeypatch.setenv("INFER_LOCAL_OLLAMA", "1")
+    monkeypatch.setenv("INFER_OLLAMA_TRANSPORT", "direct")
+    monkeypatch.setattr(q, "claim", lambda: job)
+    finish = Mock()
+    monkeypatch.setattr(q, "finish", finish)
+    sock = Mock()
+    monkeypatch.setattr("socket.create_connection", sock)
+
+    def reply(data, extra=0):
+        payload = json.dumps(data).encode()
+        length = len(payload) + extra
+        return BytesIO(
+            f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode() + payload
+        )
+
+    sock.return_value.makefile.side_effect = [
+        reply({"model_info": {"local": 1}}),
+        reply({"done": True, "model": job["model"], "response": "ok"}, 10),
+    ]
+    assert worker.once()
+    finish.assert_called_once_with(job, "error")

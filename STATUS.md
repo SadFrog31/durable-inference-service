@@ -41,3 +41,7 @@ README.md. No network configuration or sibling project changed. The client
 cannot prove daemon isolation or pin the model against swaps. Timeouts
 cannot recall generation and retries may duplicate work. Accounting uses
 synthetic units only. GitHub Actions runs offline checks without a live model.
+
+## Native HTTP framing review
+
+The native client now checks the declared length before and after the bounded read. Socket fixtures cover exact, oversized, short, chunked and close-delimited replies. A simulated short generation reaches error settlement with no cost override. Local database and crash tests remain unverified in this review because Docker socket access was denied and a disposable PostgreSQL server was unavailable. The earlier results above describe a different revision.

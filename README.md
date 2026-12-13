@@ -165,3 +165,5 @@ endpoint refused the version probe during this audit. The later Windows loopback
 [STATUS.md](STATUS.md). No networking changes or model downloads were made.
 Database loss, sustained load and host power failure were not tested.
 See [the specification](SPEC.md) for milestones and acceptance criteria.
+
+The direct transport rejects short Content-Length responses even when their JSON parses. Truncated transfers fail through the provider error path and retain the conservative synthetic charge. Run the transport checks without a server using `uv run pytest -q tests/test_worker.py -k 'native_framing or short_generation'`.

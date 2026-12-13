@@ -58,7 +58,13 @@ def _direct_post(path, payload, timeout):
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError("local provider rejected request")
-        return response.read(MAX_BYTES + 1)
+        length = response.length
+        if length is not None and length > MAX_BYTES:
+            raise ValueError("oversized response")
+        payload = response.read(MAX_BYTES + 1)
+        if length is not None and len(payload) != length:
+            raise ValueError("incomplete response")
+        return payload
     finally:
         conn.close()
 
