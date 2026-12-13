@@ -56,3 +56,10 @@ The user later ran the checks in their Ubuntu/WSL terminal. All 45 tests
 passed in 13.24 seconds against disposable PostgreSQL. Ruff lint and
 formatting checks passed, as did the fake-provider database demo. The
 user removed the separate Compose container, network and volume.
+
+## Documentation review
+
+The [operations guide](docs/operations.md) now holds the live demo,
+database upgrade instructions and audit record. The README uses the
+existing synthetic demo and accounting examples. Ruff and eight local
+transport tests passed. No new PostgreSQL, Docker or model run.

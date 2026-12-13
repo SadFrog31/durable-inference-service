@@ -1,169 +1,36 @@
 # Durable Inference Service
 
-A CLI and polling worker for one trusted local installation. PostgreSQL holds
-the queue, attempt history, results and a shared synthetic spending limit.
-The default provider echoes synthetic input deterministically. There is no
-paid provider or external fallback.
+Submit local inference jobs through a CLI and let PostgreSQL coordinate polling workers, retries and a shared synthetic budget.
 
-## Run locally
+![The worker leases a queued job and reserves its budget. Eligible failures return to the queue. Settlement replaces the attempt’s reservation with a charge.](docs/media/overview.svg)
 
-Use Linux, Python 3.12, uv and Docker Compose v2. From the repository root
-in Bash, start a development database and install the locked environment.
+## Quick start
+
+Use Linux, Python 3.12, uv and Docker Compose v2. This demo creates a temporary schema in the development database and uses the built-in echo provider.
 
 ```bash
 docker compose up -d --wait
-export DATABASE_URL="postgresql://postgres:local-dev-only@$(docker compose port db 5432)/postgres"
+port=$(docker compose port db 5432)
+export DATABASE_URL="postgresql://postgres:local-dev-only@$port/postgres"
 uv sync --locked
-source .venv/bin/activate
-infer init --budget 10
-printf 'hello' | infer submit example --ceiling 2 --max-attempts 2 --timeout-seconds 10
-infer worker --once
-infer show 1
-infer balance
+uv run --locked python scripts/demo.py
+docker compose stop
 ```
 
-Use the returned numeric ID in place of 1 on an existing database.
-Repeat the same submit command for the same ID. Changing any input, including
-stdin whitespace, under that key is an error. Use a fresh key for a new job.
-Run `infer worker` in one or more processes for continuous polling.
-`--once` polls once and can return before a retry becomes eligible.
-Use `infer cancel 1` for queued or running work. Terminal jobs stay terminal.
-`infer init` accepts the same capacity on repeat. There is no reset or refill.
-`docker compose stop` stops the database and preserves its named volume.
-Refresh DATABASE_URL after port changes.
+The [operations guide](docs/operations.md) covers individual CLI commands, upgrades and optional local Ollama setup.
 
-### Optional local Ollama
+## Results
 
-The [Ollama local API can serve cloud models](https://docs.ollama.com/cloud).
-Use a trusted, network-isolated daemon on 127.0.0.1:11434 with
-[OLLAMA_NO_CLOUD=1 set on the server](https://docs.ollama.com/faq)
-and an already installed local qwen2.5:0.5b (CLI default) or qwen3.5:9b model. Only then enable each
-worker that consumes this queue.
+**The second job exceeded the remaining budget.** In the [recorded demo](docs/operations.md#verification), the first job returned `fake: hello` and spent one of two units. The next job needed a two-unit reservation, so the worker declined it with reason `budget`.
 
-```bash
-printf 'Say hello' | infer submit local-example --provider ollama --model qwen2.5:0.5b --timeout-seconds 120
-INFER_LOCAL_OLLAMA=1 infer worker --once
-```
+In a [separate local Ollama run](STATUS.md#live-observations), identical submissions returned job ID 1 before and after generation. The next poll claimed no work.
 
-For Windows Ollama from WSL, set `INFER_OLLAMA_TRANSPORT=windows` on
-the worker alongside `INFER_LOCAL_OLLAMA=1`. Use a trusted Windows
-`curl.exe` on PATH. The worker disables curl configuration, passes JSON on
-stdin and checks for HTTP 200. The default `direct` transport uses Linux
-loopback. Neither transport tries the other. Both limit each response to
-1 MiB and share one job deadline across model inspection and generation.
+## Limits
 
-To reproduce the **live** synthetic check from the repository root with
-the disposable DATABASE_URL above, run
+This is a CLI and worker for one trusted installation. There is no HTTP API or tenant isolation. PostgreSQL stores prompts and outputs in plaintext. Budget units are synthetic and do not represent tokens or money. Sustained load and database loss remain untested.
 
-```bash
-INFER_LOCAL_OLLAMA=1 INFER_OLLAMA_TRANSPORT=windows uv run --locked python scripts/demo.py --live
-```
+## Design decisions
 
-This separate opt-in check uses qwen3.5:9b with thinking disabled and a
-180-second timeout. It creates a temporary schema, checks the exact synthetic
-answer, repeats submission before and after generation, checks the next poll
-and balance, then drops the schema. It prints counts and timings only alongside
-job ID, model and balance. Model output may vary. CI runs the fake demo only.
-
-**Upgrade** existing databases by stopping workers and rerunning
-`infer init --budget N` with the original capacity before restarting them.
-This adds nullable `attempts.metadata` without backfilling past calls.
-`infer show ID` includes available prompt and generation token counts,
-load, prompt evaluation, generation and total durations in nanoseconds,
-and recognized stop reasons on successful Ollama attempts. The worker
-validates the returned model against the job and discards context arrays,
-thinking text and raw provider errors.
-
-The client ignores proxy and host overrides, rejects redirects, requires
-a nonempty model_info object from /api/show and rejects remote markers before sending
-the prompt to /api/generate. Missing opt-in or an unlisted model fails
-closed. The flag is operator confirmation. The client cannot verify daemon
-isolation, prevent a model swap or control what a compromised daemon does.
-No automatic pulls. Keep PostgreSQL local too. Compose uses a public dev
-password and loopback binding. Prompts and outputs persist in plaintext,
-and show includes output that may repeat the prompt. No tenant isolation,
-retention policy, encrypted storage or authentication layer is provided.
-
-## Execution and accounting
-
-- Submission inserts a unique key and immutable request. A claim locks the
-  singleton budget row, reaps up to 100 expired leases, selects eligible work
-  with FOR UPDATE SKIP LOCKED, increments generation and inserts an attempt.
-  The transaction commits before generation. The queue explicitly uses READ COMMITTED
-  for writes so waiting claimants see committed holds and duplicate inserts
-  see the winning request. Inspection uses a repeatable snapshot.
-- Every unfinished attempt holds its ceiling. A claim requires spent + held +
-  ceiling <= capacity. Temporary contention leaves work queued. If even
-  releasing all holds cannot help, the job fails with reason budget.
-  Settlement atomically replaces a hold with a charge between zero and its
-  ceiling. Fake success costs min(1, ceiling), Ollama success costs zero.
-  Zero ceilings are permitted. These units do not measure tokens or currency.
-- The worker uses a main-thread Unix alarm (1–3600 seconds, default 30).
-  The fixed lease adds five seconds for settlement. No renewal. The database
-  checks state, generation and server time under the job lock before accepting
-  completion. If the attempt update blocks past expiry, the final job update
-  rejects the completion and rolls back its charge. Cancellation takes the
-  same lock and invalidates running work.
-- Default one attempt. Opt into up to ten total attempts. Connection refusal
-  costs zero. Refusal, timeout and expiry can retry after 1, 2, 4, … seconds
-  capped at 60. Other handled provider errors fail immediately. Running
-  cancellation, errors, timeouts and expired attempts consume the entire
-  hold conservatively, even if execution never began. Queued cancellation
-  incurs no new cost. Polling drives recovery. Restart exited workers after
-  infrastructure errors.
-- A crash after execution but before commit leaves the outcome unknown.
-  Cancellation and timeouts cannot recall work already sent. A retry restarts
-  generation from the original input and may overlap or duplicate execution.
-  Fencing protects database results only. A future billed adapter could incur
-  duplicate charges and would need enforceable per-call bounds and usage
-  reconciliation. No token continuation or exactly-once execution.
-- One generation step needs only one database transaction boundary for
-  reservations and claims. Temporal would add an orchestration service for
-  this small workflow. A routing gateway alone would still require durable
-  job state and atomic accounting. The tradeoffs are serialized claims,
-  scanning attempt history for balances and no general workflow engine.
-
-## Verification
-
-With the development DATABASE_URL exported, run `bash scripts/check.sh`.
-Use a disposable database with schema creation privileges. Tests and demo
-create and drop uniquely named schemas. CI provisions PostgreSQL and installs
-locked dependencies online first. Checks then run with uv offline and no
-model downloads, external inference or provider credentials. This assumes a
-warm uv cache and local PostgreSQL. There is no CI network firewall.
-
-During the earlier audit on Python 3.12.3, uv 0.11.29 and
-PostgreSQL 17.9, Ruff passed and pytest reported **27 passed in 12.22 s**.
-The process test killed a worker during a blocked provider call, waited
-through real expiry and backoff, then observed expired and succeeded
-attempts costing three units together. Other tests advance database timestamps
-for fencing and retry cases. Eight competing claims with four-unit ceilings
-held eight of ten units. The installed CLI demo printed
-
-```json
-{"result": "fake: hello", "second": "budget", "capacity": 2, "spent": 1, "held": 0}
-```
-
-### Audit of 936816a
-
-The original thread-pool tests used PostgreSQL but did not guarantee overlap.
-The contention tests now hold specific row locks and observe blocked sessions
-through pg_locks and pg_blocking_pids. The audit reproduced three issues.
-
-- A worker that could finalize after its attempt update waited past expiry.
-  The fixed transaction leaves the full hold for recovery.
-- Duplicate submission serialization failures and 12 units reserved against
-  a 10-unit cap with a nondefault REPEATABLE READ database setting. Under
-  the same conditions only six units are now held.
-- Non-object model metadata that allowed the client to send a prompt to the
-  loopback daemon. Malformed strings and lists now stop before generation.
-
-Additional races cover cancellation versus completion, uncommitted refunds,
-competing recovery polls and stale failures after retry. HTTP and socket
-tests cover routing, including refused connections. The live loopback
-endpoint refused the version probe during this audit. The later Windows loopback check is recorded in
-[STATUS.md](STATUS.md). No networking changes or model downloads were made.
-Database loss, sustained load and host power failure were not tested.
-See [the specification](SPEC.md) for milestones and acceptance criteria.
-
-The direct transport rejects short Content-Length responses even when their JSON parses. Truncated transfers fail through the provider error path and retain the conservative synthetic charge. Run the transport checks without a server using `uv run pytest -q tests/test_worker.py -k 'native_framing or short_generation'`.
+- **Reserve before generation.** One transaction claims the job and reserves its ceiling. The worker calls the provider after committing, so inference holds no database lock.
+- **Reject late results.** A generation number and lease deadline protect the stored result. A retry can still repeat provider work after a crash.
+- **Recover on polling.** An eligible failed attempt requeues with backoff. Workers must keep polling for recovery to progress. [Execution and accounting](docs/operations.md#execution-and-accounting).
