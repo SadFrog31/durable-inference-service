@@ -1,6 +1,6 @@
 # Durable Inference Service
 
-Submit local inference jobs through a CLI and let PostgreSQL coordinate polling workers, retries and a shared synthetic budget.
+Submit local inference jobs through a CLI and let PostgreSQL coordinate polling workers, retries and a shared synthetic budget. A successful Ollama call costs one unit regardless of its length. PostgreSQL stores prompts and outputs in plaintext.
 
 ![The worker leases a queued job and reserves its budget. Eligible failures return to the queue. Settlement replaces the attempt’s reservation with a charge.](docs/media/overview.svg)
 
@@ -24,6 +24,10 @@ The [operations guide](docs/operations.md) covers individual CLI commands, upgra
 **The second job exceeded the remaining budget.** In the [recorded demo](docs/operations.md#verification), the first job returned `fake: hello` and spent one of two units. The next job needed a two-unit reservation, so the worker declined it with reason `budget`.
 
 In a [separate local Ollama run](STATUS.md#live-observations), identical submissions returned job ID 1 before and after generation. The next poll claimed no work.
+
+## Operations
+
+The continuous worker emits JSON events on stderr and resumes polling with backoff after connection failures. If a completion arrives after lease expiry, PostgreSQL rejects it. Recovery charges the expired reservation and may repeat inference. [Settlement and retry rules](docs/operations.md)
 
 ## Limits
 

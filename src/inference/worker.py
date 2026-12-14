@@ -3,7 +3,10 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
+
+import psycopg
 
 from inference import queue
 
@@ -108,6 +111,8 @@ def _metadata(data):
 def generate(job):
     if job["provider"] == "fake":
         return "fake: " + job["prompt"], min(1, job["ceiling"]), None
+    if job["ceiling"] < 1:
+        raise ValueError("Ollama requires a positive reservation")
     model = job["model"]
     if (
         job["provider"] != "ollama"
@@ -137,17 +142,23 @@ def generate(job):
     ):
         raise ValueError("invalid generation")
     result.encode("utf-8")  # Reject unpaired surrogates before PostgreSQL settlement.
-    return result, 0, _metadata(data)
+    return result, 1, _metadata(data)
 
 
 def _deadline(*_):
     raise TimeoutError
 
 
+def event(name, **fields):
+    print(json.dumps({"event": name, **fields}), file=sys.stderr, flush=True)
+
+
 def once():
     job = queue.claim()
     if not job:
         return False
+    fields = {"job_id": job["id"], "generation": job["generation"]}
+    event("claimed", **fields)
     previous = signal.signal(signal.SIGALRM, _deadline)
     try:
         try:
@@ -157,19 +168,35 @@ def once():
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
     except TimeoutError:
-        queue.finish(job, "timeout")
+        outcome, args = "timeout", ()
     except (Transient, ConnectionRefusedError):
-        queue.finish(job, "transient", 0)
+        outcome, args = "transient", (0,)
     except (ValueError, OSError, http.client.HTTPException):
-        queue.finish(job, "error")
+        outcome, args = "error", ()
     else:
-        queue.finish(job, "succeeded", cost, result, metadata)
+        outcome, args = "succeeded", (cost, result, metadata)
+    accepted = queue.finish(job, outcome, *args)
+    event("settled" if accepted else "stale", outcome=outcome, **fields)
     return True
 
 
 def run(single):
+    delay = 0.25
     while True:
-        worked = once()
+        try:
+            worked = once()
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            if single:
+                raise
+            # A commit may have succeeded. Resume polling with a fresh
+            # connection and let the database decide which leases are valid.
+            event("database_unavailable", retry_seconds=delay)
+            time.sleep(delay)
+            delay = min(delay * 2, 15)
+            continue
+        if delay > 0.25:
+            event("database_recovered")
+        delay = 0.25
         if single:
             return {"claimed": worked}
         if not worked:

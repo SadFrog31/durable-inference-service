@@ -91,8 +91,10 @@ retention policy, encrypted storage or authentication layer is provided.
   ceiling <= capacity. Temporary contention leaves work queued. If even
   releasing all holds cannot help, the job fails with reason budget.
   Settlement atomically replaces a hold with a charge between zero and its
-  ceiling. Fake success costs min(1, ceiling), Ollama success costs zero.
-  Zero ceilings are permitted. These units do not measure tokens or currency.
+  ceiling. Fake success costs min(1, ceiling). Each successful Ollama
+  attempt costs one synthetic unit. Ollama requires a ceiling of at least
+  one. Previously queued zero-ceiling Ollama jobs fail before inference.
+  Existing charges remain unchanged. These units do not measure tokens or currency.
 - The worker uses a main-thread Unix alarm (1–3600 seconds, default 30).
   The fixed lease adds five seconds for settlement. No renewal. The database
   checks state, generation and server time under the job lock before accepting
@@ -104,8 +106,13 @@ retention policy, encrypted storage or authentication layer is provided.
   capped at 60. Other handled provider errors fail immediately. Running
   cancellation, errors, timeouts and expired attempts consume the entire
   hold conservatively, even if execution never began. Queued cancellation
-  incurs no new cost. Polling drives recovery. Restart exited workers after
-  infrastructure errors.
+  incurs no new cost. Polling drives recovery. Continuous workers open fresh connections after
+  operational or interface errors with exponential delays from 250 ms to
+  15 seconds. They resume polling without resubmitting a result whose commit
+  is uncertain. Single polls propagate database errors. Persistent configuration
+  failures may require operator intervention. JSON events on stderr include
+  claim and settlement IDs, stale completions and database retry delays.
+  Events omit prompts, responses, keys, connection strings and error text.
 - A crash after execution but before commit leaves the outcome unknown.
   Cancellation and timeouts cannot recall work already sent. A retry restarts
   generation from the original input and may overlap or duplicate execution.

@@ -80,6 +80,7 @@ def local(monkeypatch):
 
 def ollama():
     return {
+        "ceiling": 2,
         "provider": "ollama",
         "model": "qwen2.5:0.5b",
         "prompt": "secret",
@@ -98,7 +99,7 @@ def test_loopback(local):
         response({"model_info": {"x": 1}}),
         response({"done": True, "response": "ok", "model": ollama()["model"]}),
     ]
-    assert worker.generate(ollama()) == ("ok", 0, {})
+    assert worker.generate(ollama()) == ("ok", 1, {})
     assert len(local.call_args_list) == 2
     assert all(call.args == ("127.0.0.1", 11434) for call in local.call_args_list)
     assert local.return_value.request.call_args.args[1] == "/api/generate"
@@ -199,8 +200,8 @@ def test_windows_success(windows):
     job = q.inspect(jid)
     assert job["result"] == "42" and "prompt" not in job
     (attempt,) = job["attempts"]
-    assert attempt["metadata"] == metrics and attempt["charged"] == 0
-    assert q.balance() == {"capacity": 10, "spent": 0, "held": 0}
+    assert attempt["metadata"] == metrics and attempt["charged"] == 1
+    assert q.balance() == {"capacity": 10, "spent": 1, "held": 0}
     assert windows.call_count == 2
     for call, endpoint in zip(windows.call_args_list, ("show", "generate")):
         (cmd,) = call.args
@@ -289,7 +290,7 @@ def test_native_framing(headers, body, error):
 def test_short_generation_settles_as_error(monkeypatch):
     from io import BytesIO
 
-    job = ollama()
+    job = ollama() | {"id": 42, "generation": 1}
     monkeypatch.setenv("INFER_LOCAL_OLLAMA", "1")
     monkeypatch.setenv("INFER_OLLAMA_TRANSPORT", "direct")
     monkeypatch.setattr(q, "claim", lambda: job)
@@ -311,3 +312,62 @@ def test_short_generation_settles_as_error(monkeypatch):
     ]
     assert worker.once()
     finish.assert_called_once_with(job, "error")
+
+
+def test_zero_ollama_reservation(local):
+    job = ollama() | {"ceiling": 0}
+    with pytest.raises(ValueError):
+        q.submit("test", **job)
+    with pytest.raises(ValueError):
+        worker.generate(job)
+    local.assert_not_called()
+
+
+def test_database_reconnect(monkeypatch, capsys):
+    fail = worker.psycopg.OperationalError("private connection string")
+    poll = Mock(side_effect=[fail] * 8 + [False, fail, KeyboardInterrupt])
+    sleep = Mock()
+    monkeypatch.setattr(worker, "once", poll)
+    monkeypatch.setattr(worker.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        worker.run(False)
+    assert [c.args[0] for c in sleep.call_args_list] == [
+        0.25,
+        0.5,
+        1,
+        2,
+        4,
+        8,
+        15,
+        15,
+        0.25,
+        0.25,
+    ]
+    logs = capsys.readouterr().err
+    assert "private" not in logs
+    assert json.loads(logs.splitlines()[-2])["event"] == "database_recovered"
+    poll.side_effect = [fail]
+    with pytest.raises(worker.psycopg.OperationalError):
+        worker.run(True)
+
+
+def test_late_result_log(monkeypatch, capsys):
+    job = {
+        "id": 5,
+        "generation": 3,
+        "provider": "fake",
+        "prompt": "secret",
+        "ceiling": 2,
+        "timeout_seconds": 2,
+    }
+    monkeypatch.setattr(q, "claim", lambda: job)
+    monkeypatch.setattr(q, "finish", lambda *args: False)
+    assert worker.once()
+    logs = capsys.readouterr().err
+    assert "secret" not in logs
+    assert json.loads(logs.splitlines()[-1]) == {
+        "event": "stale",
+        "job_id": 5,
+        "generation": 3,
+        "outcome": "succeeded",
+    }
