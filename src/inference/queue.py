@@ -33,6 +33,8 @@ def submit(
     max_attempts=1,
     timeout_seconds=30,
 ):
+    if provider == "ollama" and ceiling < 1:
+        raise ValueError("Ollama requires at least one unit")
     request = {
         "key": key,
         "prompt": prompt,

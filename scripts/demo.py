@@ -34,14 +34,14 @@ def live_demo(run):
     done = run("show", jid)
     assert done["state"] == "succeeded" and done["result"].strip() == "42"
     (attempt,) = done["attempts"]
-    assert attempt["outcome"] == "succeeded" and attempt["charged"] == 0
+    assert attempt["outcome"] == "succeeded" and attempt["charged"] == 1
     metrics = attempt["metadata"]
     assert metrics["eval_count"] > 0 and metrics["total_duration"] > 0
     assert submit() == job
     assert not run("worker", "--once")["claimed"]
     assert run("show", jid) == done
     balance = run("balance")
-    assert balance == {"capacity": 2, "spent": 0, "held": 0}
+    assert balance == {"capacity": 2, "spent": 1, "held": 0}
     print(
         json.dumps(
             {

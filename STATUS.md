@@ -1,3 +1,11 @@
+# Current worker
+
+Successful Ollama calls now consume one synthetic unit. The historical
+balance below predates this change. Local checks covered the provider,
+redacted JSON events, stale completions and reconnect delays using mocks.
+The revised database settlement and live demo need a disposable PostgreSQL
+instance and local Ollama for verification.
+
 # Live Ollama validation
 
 A clean local clone of cb8101d passed `bash scripts/check.sh` with a fresh
