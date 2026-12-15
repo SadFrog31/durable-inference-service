@@ -9,7 +9,8 @@ continuous worker settle its current job before exiting.
 Against disposable PostgreSQL 17.9, `bash scripts/check.sh` passed before
 these changes (48 tests), confirming the revised settlement in the worker
 update below. The new tests include a spawned worker that receives SIGTERM
-mid-job and settles it. No live Ollama run was repeated.
+mid-job and settles it. [Hosted CI](https://github.com/SadFrog31/durable-inference-service/actions/runs/49501564535)
+passed on fcf19a7 with a PostgreSQL service. No live Ollama run was repeated.
 
 # Current worker
 
