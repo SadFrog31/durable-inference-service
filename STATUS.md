@@ -1,10 +1,24 @@
+# Operations update
+
+Truncated Ollama generations (`done_reason` length) now settle as errors
+instead of stored results. Prompts above 1 MiB are rejected at submission.
+Worker events report `duration_ms` and accepted charges, `infer stats`
+reports queue depth, lag and expired leases, and Ctrl-C or SIGTERM lets a
+continuous worker settle its current job before exiting.
+
+Against disposable PostgreSQL 17.9, `bash scripts/check.sh` passed before
+these changes (48 tests), confirming the revised settlement in the worker
+update below. The new tests include a spawned worker that receives SIGTERM
+mid-job and settles it. [Hosted CI](https://github.com/SadFrog31/durable-inference-service/actions/runs/49501564535)
+passed on fcf19a7 with a PostgreSQL service. No live Ollama run was repeated.
+
 # Current worker
 
 Successful Ollama calls now consume one synthetic unit. The historical
 balance below predates this change. Local checks covered the provider,
 redacted JSON events, stale completions and reconnect delays using mocks.
-The revised database settlement and live demo need a disposable PostgreSQL
-instance and local Ollama for verification.
+The revised database settlement has since passed against disposable
+PostgreSQL (see above). The live demo still needs local Ollama.
 
 # Live Ollama validation
 

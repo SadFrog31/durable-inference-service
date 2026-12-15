@@ -141,6 +141,9 @@ def generate(job):
         or "\x00" in result
     ):
         raise ValueError("invalid generation")
+    if data.get("done_reason") == "length":
+        # A length stop means the output was cut off. Never store it as a result.
+        raise ValueError("truncated generation")
     result.encode("utf-8")  # Reject unpaired surrogates before PostgreSQL settlement.
     return result, 1, _metadata(data)
 
@@ -159,6 +162,7 @@ def once():
         return False
     fields = {"job_id": job["id"], "generation": job["generation"]}
     event("claimed", **fields)
+    started = time.monotonic()
     previous = signal.signal(signal.SIGALRM, _deadline)
     try:
         try:
@@ -176,13 +180,40 @@ def once():
     else:
         outcome, args = "succeeded", (cost, result, metadata)
     accepted = queue.finish(job, outcome, *args)
+    fields["duration_ms"] = round((time.monotonic() - started) * 1000, 1)
+    if accepted:
+        # Mirrors queue._settle: unknown usage is charged the full reservation.
+        fields["charged"] = args[0] if args else job["ceiling"]
     event("settled" if accepted else "stale", outcome=outcome, **fields)
     return True
 
 
 def run(single):
+    if single:
+        return _poll(True, lambda: False)
+    stop = []
+
+    def request_stop(signum, _frame):
+        # First signal: finish the current job, then exit. Second: stop now,
+        # leaving the lease to expire and be recovered as usual.
+        if stop:
+            raise KeyboardInterrupt
+        stop.append(signum)
+        event("stopping", signal=signal.Signals(signum).name)
+
+    handlers = {
+        s: signal.signal(s, request_stop) for s in (signal.SIGTERM, signal.SIGINT)
+    }
+    try:
+        return _poll(False, lambda: bool(stop))
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+
+def _poll(single, stopping):
     delay = 0.25
-    while True:
+    while not stopping():
         try:
             worked = once()
         except (psycopg.OperationalError, psycopg.InterfaceError):
@@ -201,3 +232,5 @@ def run(single):
             return {"claimed": worked}
         if not worked:
             time.sleep(0.25)
+    event("stopped")
+    return {"stopped": True}

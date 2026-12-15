@@ -365,7 +365,10 @@ def test_late_result_log(monkeypatch, capsys):
     assert worker.once()
     logs = capsys.readouterr().err
     assert "secret" not in logs
-    assert json.loads(logs.splitlines()[-1]) == {
+    stale = json.loads(logs.splitlines()[-1])
+    assert stale.pop("duration_ms") >= 0
+    # A stale result is not charged here; recovery charges the expired lease.
+    assert stale == {
         "event": "stale",
         "job_id": 5,
         "generation": 3,

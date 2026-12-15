@@ -5,6 +5,10 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+# Prompts are stored in plaintext. Match the 1 MiB provider response cap.
+MAX_PROMPT_BYTES = 1048576
+STATES = ("queued", "running", "succeeded", "failed", "cancelled")
+
 
 def connect():
     db = psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row)
@@ -35,6 +39,8 @@ def submit(
 ):
     if provider == "ollama" and ceiling < 1:
         raise ValueError("Ollama requires at least one unit")
+    if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
+        raise ValueError("prompt exceeds 1 MiB")
     request = {
         "key": key,
         "prompt": prompt,
@@ -80,6 +86,32 @@ def _balance(db):
 def balance():
     with connect() as db:
         return _balance(db)
+
+
+def stats():
+    """Queue depth and lease health from one snapshot. Contains no prompts."""
+    with connect() as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        counts = {
+            row["state"]: row["jobs"]
+            for row in db.execute(
+                "SELECT state, count(*) AS jobs FROM jobs GROUP BY state"
+            )
+        }
+        lag = db.execute("""SELECT
+            extract(epoch FROM clock_timestamp() - min(available))::float AS oldest,
+            count(*) AS ready
+            FROM jobs WHERE state='queued' AND available<=clock_timestamp()""").fetchone()
+        expired = db.execute(
+            "SELECT count(*) AS n FROM jobs WHERE state='running' AND expires<=clock_timestamp()"
+        ).fetchone()["n"]
+        return {
+            "jobs": {state: counts.get(state, 0) for state in STATES},
+            "ready": lag["ready"],
+            "oldest_ready_seconds": lag["oldest"],
+            "expired_leases": expired,
+            **_balance(db),
+        }
 
 
 def _settle(db, job, outcome, cost=None, result=None, metadata=None, retry=False):

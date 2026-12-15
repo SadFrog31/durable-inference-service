@@ -19,10 +19,16 @@ infer balance
 
 Use the returned numeric ID in place of 1 on an existing database.
 Repeat the same submit command for the same ID. Changing any input, including
-stdin whitespace, under that key is an error. Use a fresh key for a new job.
+stdin whitespace, under that key is an error. Use a fresh key for a new job. Prompts may be up to 1 MiB of UTF-8; larger
+input is rejected before anything is stored.
 Run `infer worker` in one or more processes for continuous polling.
 `--once` polls once and can return before a retry becomes eligible.
-Use `infer cancel 1` for queued or running work. Terminal jobs stay terminal.
+Use `infer cancel 1` for queued or running work. `infer stats` prints job counts
+by state, ready jobs, the age of the oldest ready job, leases that expired
+without recovery yet, and the balance. It never includes prompts or outputs.
+Stop a continuous worker with Ctrl-C or SIGTERM: it finishes and settles the
+current job, then exits. A second signal stops it at once, and the lease
+expires and is recovered as usual. Terminal jobs stay terminal.
 `infer init` accepts the same capacity on repeat. There is no reset or refill.
 `docker compose stop` stops the database and preserves its named volume.
 Refresh DATABASE_URL after port changes.
@@ -65,7 +71,10 @@ job ID, model and balance. Model output may vary. CI runs the fake demo only.
 This adds nullable `attempts.metadata` without backfilling past calls.
 `infer show ID` includes available prompt and generation token counts,
 load, prompt evaluation, generation and total durations in nanoseconds,
-and recognized stop reasons on successful Ollama attempts. The worker
+and recognized stop reasons on successful Ollama attempts. A generation
+that stops because of a length limit (`done_reason` length) is truncated,
+so it settles as an error, is charged its full reservation and is not
+retried or stored. The worker
 validates the returned model against the job and discards context arrays,
 thinking text and raw provider errors.
 
@@ -111,7 +120,9 @@ retention policy, encrypted storage or authentication layer is provided.
   15 seconds. They resume polling without resubmitting a result whose commit
   is uncertain. Single polls propagate database errors. Persistent configuration
   failures may require operator intervention. JSON events on stderr include
-  claim and settlement IDs, stale completions and database retry delays.
+  claim and settlement IDs, stale completions, database retry delays, worker
+  stop requests and, per attempt, `duration_ms` and the units `charged` when
+  the settlement was accepted.
   Events omit prompts, responses, keys, connection strings and error text.
 - A crash after execution but before commit leaves the outcome unknown.
   Cancellation and timeouts cannot recall work already sent. A retry restarts
