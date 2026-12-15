@@ -12,6 +12,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init").add_argument("--budget", type=int, required=True)
     commands.add_parser("balance")
+    commands.add_parser("stats", help="job counts, queue lag and expired leases")
     for action in ("show", "cancel"):
         commands.add_parser(action).add_argument("id", type=int)
     submit = commands.add_parser("submit", help="read prompt from stdin until EOF")
@@ -31,8 +32,12 @@ def main():
                 data = queue.balance()
             case "balance":
                 data = queue.balance()
+            case "stats":
+                data = queue.stats()
             case "submit":
-                data = {"id": queue.submit(prompt=sys.stdin.read(), **args)}
+                # Read one character past the cap; submit() rejects oversize.
+                prompt = sys.stdin.read(queue.MAX_PROMPT_BYTES + 1)
+                data = {"id": queue.submit(prompt=prompt, **args)}
             case "show":
                 data = queue.inspect(args["id"])
             case "cancel":

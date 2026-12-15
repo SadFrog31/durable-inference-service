@@ -27,7 +27,7 @@ In a [separate local Ollama run](STATUS.md#live-observations), identical submiss
 
 ## Operations
 
-The continuous worker emits JSON events on stderr and resumes polling with backoff after connection failures. If a completion arrives after lease expiry, PostgreSQL rejects it. Recovery charges the expired reservation and may repeat inference. [Settlement and retry rules](docs/operations.md)
+The continuous worker emits JSON events on stderr, including each attempt's duration and charge, and resumes polling with backoff after connection failures. Ctrl-C or SIGTERM finishes the current job before exiting. `infer stats` shows queue depth, the oldest ready job and expired leases. If a completion arrives after lease expiry, PostgreSQL rejects it. Recovery charges the expired reservation and may repeat inference. [Settlement and retry rules](docs/operations.md)
 
 ## Limits
 
