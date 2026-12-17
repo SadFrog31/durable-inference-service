@@ -41,6 +41,11 @@ class _WorkerMetrics:
             "Synthetic budget units charged on accepted settlements",
             registry=registry,
         )
+        self.estimated_usd = Counter(
+            "infer_estimated_cost_usd",
+            "Estimated USD for accepted settlements with a known price (not billed)",
+            registry=registry,
+        )
         self.db_unavailable = Counter(
             "infer_database_unavailable",
             "Polls that failed with a database connection error",
@@ -57,6 +62,7 @@ class _WorkerMetrics:
                 counter.labels(outcome).inc()
                 self.duration.labels(outcome).observe(fields["duration_ms"] / 1000)
                 self.charged.inc(fields.get("charged", 0))
+                self.estimated_usd.inc(fields.get("estimated_cost_usd", 0))
             case "database_unavailable":
                 self.db_unavailable.inc()
 

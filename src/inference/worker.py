@@ -8,7 +8,7 @@ import time
 
 import psycopg
 
-from inference import metrics, queue, tracing
+from inference import metrics, openai_compat, queue, tracing
 
 
 class Transient(Exception):
@@ -111,6 +111,8 @@ def _metadata(data):
 def generate(job):
     if job["provider"] == "fake":
         return "fake: " + job["prompt"], min(1, job["ceiling"]), None
+    if job["provider"] == "openai":
+        return openai_compat.generate(job)
     if job["ceiling"] < 1:
         raise ValueError("Ollama requires a positive reservation")
     model = job["model"]
@@ -182,8 +184,11 @@ def _attempt(job, span):
             signal.signal(signal.SIGALRM, previous)
     except TimeoutError:
         outcome, args = "timeout", ()
-    except (Transient, ConnectionRefusedError):
+    except (Transient, ConnectionRefusedError, openai_compat.RateLimited):
         outcome, args = "transient", (0,)
+    except openai_compat.Disabled:
+        # Refused by configuration before any request: nothing to charge.
+        outcome, args = "error", (0,)
     except (ValueError, OSError, http.client.HTTPException):
         outcome, args = "error", ()
     else:
@@ -194,6 +199,9 @@ def _attempt(job, span):
     if accepted:
         # Mirrors queue._settle: unknown usage is charged the full reservation.
         fields["charged"] = args[0] if args else job["ceiling"]
+        usd = (args[2] or {}).get("estimated_cost_usd") if len(args) == 3 else None
+        if usd is not None:
+            fields["estimated_cost_usd"] = usd
     tracing.settle(span, outcome, accepted, fields.get("charged"))
     event("settled" if accepted else "stale", outcome=outcome, **fields)
 

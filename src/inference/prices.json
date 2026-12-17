@@ -1,0 +1,14 @@
+{
+  "_note": "USD per million tokens, for estimates only. Add a model with its source and retrieval date. Override the whole file with INFER_PRICES_FILE.",
+  "claude-haiku-5-5": {
+    "input_usd_per_mtok": 0.10,
+    "output_usd_per_mtok": 0.50,
+    "long_prompt": {
+      "above_prompt_tokens": 100000,
+      "input_usd_per_mtok": 0.50,
+      "output_usd_per_mtok": 2.50
+    },
+    "source": "https://platform.claude.com/docs/en/models/haiku-5-5/overview",
+    "retrieved": "2026-12-17"
+  }
+}

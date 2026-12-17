@@ -1,3 +1,14 @@
+# OpenAI-compatible provider
+
+`--provider openai` calls one OpenAI-compatible Chat Completions endpoint,
+defaulting to local Ollama's `/v1`. A hosted API needs only a base URL and key
+in the environment. Budget units are tokens for this provider. Estimated USD
+comes from a cited price table (Claude Haiku 5.5, retrieved 2026-12-17).
+`bash scripts/check.sh` passed with 110 tests against real PostgreSQL 17.9
+(mocked provider via a local stub server). Live check against local
+Ollama (`qwen3.5:9b`, `/v1`, Windows transport): 7/10 succeeded, median 23.4 s;
+3 hit the 600-token ceiling after ~62 s (see README). No paid API was called.
+
 # Observability update
 
 Optional Prometheus metrics (`INFER_METRICS_PORT`), an `infer exporter` for

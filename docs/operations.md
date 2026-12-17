@@ -124,6 +124,46 @@ additional worker its own port and add it to `observability/prometheus.yml`.
 Grafana does not provision a Jaeger datasource: Grafana 13's Jaeger plugin
 calls legacy `/api` routes that Jaeger 2.23 no longer serves.
 
+## OpenAI-compatible provider
+
+`--provider openai` sends one Chat Completions request per attempt to the
+endpoint in worker configuration (see `.env.example`):
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `INFER_OPENAI_BASE_URL` | `http://127.0.0.1:11434/v1` | Remote URLs must be HTTPS; no credentials or query in the URL |
+| `INFER_OPENAI_API_KEY` | unset | Required for remote URLs; sent only as a Bearer header |
+| `INFER_OPENAI_TRANSPORT` | `direct` | `windows` uses curl.exe to reach Windows loopback from WSL; loopback and keyless only |
+| `INFER_PRICES_FILE` | packaged `prices.json` | USD per million tokens, for estimates |
+
+The job's `--ceiling` is its token limit. Submission rejects a ceiling that
+can't cover a conservative prompt bound (one token per UTF-8 byte plus 32), and
+the request's `max_tokens` is what remains. Settlement:
+
+- Success charges `usage.total_tokens`. If usage is missing, the full ceiling
+  is charged. Usage above the ceiling is capped and flagged in metadata.
+- `finish_reason: length` is an error and is never stored. Models with hidden
+  reasoning spend completion tokens on it, so leave headroom in the ceiling.
+- 429 and connection refused requeue at zero cost. A timeout is charged in full
+  and retried within the attempt cap. Other non-200 responses, including
+  redirects (never followed), fail with the full charge.
+- A configuration refusal (remote HTTP, missing key, bad transport, or a
+  `*-cloud` model on a loopback endpoint, which Ollama would proxy remotely) happens
+  before any request and costs nothing.
+
+Attempt metadata records token counts, finish reason, served model, endpoint
+kind (`loopback` or `remote`) and `estimated_cost_usd` for priced models. The
+`infer_estimated_cost_usd_total` metric and its Grafana panel sum those
+estimates. They are not billing data. Budget units are tokens for this
+provider, so one installation should use one provider family.
+
+Free live check (needs Ollama running and the model installed):
+
+```bash
+INFER_LOCAL_OLLAMA=1 INFER_OPENAI_TRANSPORT=windows \
+  python scripts/openai_live.py --model qwen3.5:9b --jobs 10
+```
+
 ## Execution and accounting
 
 - Submission inserts a unique key and immutable request. A claim locks the
