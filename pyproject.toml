@@ -4,6 +4,14 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = ["psycopg[binary]>=3.2,<4"]
 
+[project.optional-dependencies]
+# Off by default; see docs/operations.md#observability.
+observability = [
+    "prometheus-client>=0.21,<1",
+    "opentelemetry-sdk>=1.30,<2",
+    "opentelemetry-exporter-otlp-proto-http>=1.30,<2",
+]
+
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.11"]
 

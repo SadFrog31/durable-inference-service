@@ -88,6 +88,42 @@ password and loopback binding. Prompts and outputs persist in plaintext,
 and show includes output that may repeat the prompt. No tenant isolation,
 retention policy, encrypted storage or authentication layer is provided.
 
+## Observability
+
+Everything here is optional. Without the variables below, the worker and CLI
+behave as before and never import the Prometheus or OpenTelemetry libraries.
+
+```bash
+uv sync --locked --extra observability
+docker compose --profile observability up -d --wait   # Prometheus, Grafana, Jaeger
+infer exporter --port 9101 &                          # queue and budget gauges
+INFER_METRICS_PORT=9102 \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 infer worker
+python scripts/observability_smoke.py                 # end-to-end check, fake jobs
+```
+
+Open Grafana at http://127.0.0.1:3000 (dashboard *Durable Inference*,
+anonymous read-only access) and Jaeger at http://127.0.0.1:16686. All services
+bind to loopback. Prometheus and Grafana use host networking, so this profile
+needs a Linux Docker Engine. Prometheus scrapes ports 9101 and 9102. Give each
+additional worker its own port and add it to `observability/prometheus.yml`.
+
+- Worker metrics: `infer_claims_total`, `infer_settled_total{outcome}`,
+  `infer_stale_completions_total{outcome}`, `infer_attempt_duration_seconds`,
+  `infer_charged_units_total`, `infer_database_unavailable_total`. They are
+  derived from the stderr events, so logs and metrics match.
+- Exporter gauges: `infer_jobs{state}`, `infer_ready_jobs`,
+  `infer_oldest_ready_seconds` (0 when nothing is ready), `infer_expired_leases`,
+  `infer_budget_{capacity,spent,held}_units`. It runs one read-only
+  `infer stats` snapshot per scrape.
+- Traces: one per claimed job; idle polls emit nothing. Spans carry job ID,
+  generation, provider, model, outcome, acceptance and charge. Errors record the
+  exception type only, because messages could contain prompt text. A test
+  enforces this.
+
+Grafana does not provision a Jaeger datasource: Grafana 13's Jaeger plugin
+calls legacy `/api` routes that Jaeger 2.23 no longer serves.
+
 ## Execution and accounting
 
 - Submission inserts a unique key and immutable request. A claim locks the

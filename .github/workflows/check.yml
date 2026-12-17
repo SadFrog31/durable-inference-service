@@ -24,5 +24,5 @@ jobs:
         with:
           version: "0.11.29"
           python-version: "3.12"
-      - run: uv sync --locked
+      - run: uv sync --locked --extra observability
       - run: bash scripts/check.sh
