@@ -17,9 +17,13 @@ def main():
         commands.add_parser(action).add_argument("id", type=int)
     submit = commands.add_parser("submit", help="read prompt from stdin until EOF")
     submit.add_argument("key")
-    submit.add_argument("--provider", choices=["fake", "ollama"], default="fake")
+    submit.add_argument(
+        "--provider", choices=["fake", "ollama", "openai"], default="fake"
+    )
     submit.add_argument("--model", default="qwen2.5:0.5b")
-    submit.add_argument("--ceiling", type=int, default=2)
+    submit.add_argument(
+        "--ceiling", type=int, default=2, help="units; tokens for --provider openai"
+    )
     submit.add_argument("--max-attempts", type=int, default=1)
     submit.add_argument("--timeout-seconds", type=int, default=30)
     commands.add_parser("worker").add_argument("--once", action="store_true")

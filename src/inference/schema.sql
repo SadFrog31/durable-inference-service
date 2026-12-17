@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     key text UNIQUE NOT NULL CHECK (length(key) BETWEEN 1 AND 200),
     prompt text NOT NULL,
-    provider text NOT NULL CHECK (provider IN ('fake', 'ollama')),
+    provider text NOT NULL CHECK (provider IN ('fake', 'ollama', 'openai')),
     model text NOT NULL,
     ceiling bigint NOT NULL CHECK (ceiling >= 0),
     max_attempts integer NOT NULL CHECK (max_attempts BETWEEN 1 AND 10),
@@ -42,3 +42,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_active ON attempts (job) WHERE finished IS
 ALTER TABLE attempts ADD COLUMN IF NOT EXISTS metadata jsonb
     CHECK (metadata IS NULL OR (outcome IS NOT DISTINCT FROM 'succeeded'
                                AND jsonb_typeof(metadata) = 'object'));
+
+-- Upgrade databases created before the openai provider. Idempotent: the
+-- constraint is recreated with the same name and definition on every init.
+ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_provider_check;
+ALTER TABLE jobs ADD CONSTRAINT jobs_provider_check
+    CHECK (provider IN ('fake', 'ollama', 'openai'));

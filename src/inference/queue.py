@@ -5,6 +5,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from inference import openai_compat
+
 # Prompts are stored in plaintext. Match the 1 MiB provider response cap.
 MAX_PROMPT_BYTES = 1048576
 STATES = ("queued", "running", "succeeded", "failed", "cancelled")
@@ -39,6 +41,11 @@ def submit(
 ):
     if provider == "ollama" and ceiling < 1:
         raise ValueError("Ollama requires at least one unit")
+    if provider == "openai" and ceiling < 1:
+        # The ceiling is the job's token limit (prompt plus completion).
+        raise ValueError("openai requires a ceiling of at least one token")
+    if provider == "openai" and openai_compat.completion_limit(prompt, ceiling) < 1:
+        raise ValueError("ceiling must exceed the prompt's token bound")
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
         raise ValueError("prompt exceeds 1 MiB")
     request = {

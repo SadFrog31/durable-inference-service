@@ -15,13 +15,18 @@
 One trusted installation shares one integer budget. A job goes from queued
 to running to succeeded, failed or cancelled. An expired or explicitly
 retryable attempt can return to queued within the immutable attempt cap.
-Each claim reserves the maximum synthetic cost. Settlement releases the
+Each claim reserves the maximum cost (synthetic units, or tokens for the
+OpenAI-compatible provider). Settlement releases the
 hold and records actual cost, conservatively charging the maximum for
 uncertain outcomes including running cancellations. Never exceed the cap.
 A claim creates a numbered durable attempt. Only the current unexpired
 claim can finish. Recovery is driven by polling and restarts generation.
 A terminal result is durable. Keys identify the entire immutable request.
 
-All requests are local-only. Support a deterministic fake and a fixed
-loopback Ollama endpoint with local execution required. Never fail over.
-No paid calls, token continuation or exactly-once execution guarantee.
+Support a deterministic fake, a fixed loopback Ollama endpoint with local
+execution required, and one OpenAI-compatible endpoint set by worker
+configuration (loopback by default; remote only over HTTPS with an API key
+from the environment). A job's provider is fixed at submission. Never fail
+over. One installation should use one provider family, because the budget
+does not convert between units. Development and CI make no paid calls.
+No token continuation or exactly-once execution guarantee.
