@@ -1,0 +1,12 @@
+# Scrapes loopback ports on the host (Prometheus runs with host networking).
+# Start `infer exporter` (9101) and a worker with INFER_METRICS_PORT=9102.
+# Give each additional worker its own port and add it below.
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: queue
+    static_configs:
+      - targets: ["127.0.0.1:9101"]
+  - job_name: worker
+    static_configs:
+      - targets: ["127.0.0.1:9102"]
