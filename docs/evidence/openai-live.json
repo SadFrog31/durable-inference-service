@@ -1,0 +1,107 @@
+{
+  "label": "live Ollama via OpenAI-compatible API (loopback, unbilled)",
+  "model": "qwen3.5:9b",
+  "transport": "windows",
+  "jobs": 10,
+  "succeeded": 7,
+  "latency_s": {
+    "median": 23.379,
+    "max": 29.211
+  },
+  "tokens": {
+    "prompt": 142,
+    "completion": 1236
+  },
+  "budget": {
+    "capacity": 6000,
+    "spent": 3178,
+    "held": 0
+  },
+  "estimate_if_billed": {
+    "price_as": "claude-haiku-5-5",
+    "usd": 0.0006322,
+    "note": "same token counts at list price; tokenizers differ"
+  },
+  "jobs_detail": [
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 23.379,
+      "charged_tokens": 220,
+      "prompt_tokens": 19,
+      "completion_tokens": 201
+    },
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 11.976,
+      "charged_tokens": 115,
+      "prompt_tokens": 19,
+      "completion_tokens": 96
+    },
+    {
+      "state": "failed",
+      "outcome": "error",
+      "seconds": 63.918,
+      "charged_tokens": 600,
+      "prompt_tokens": null,
+      "completion_tokens": null
+    },
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 29.211,
+      "charged_tokens": 261,
+      "prompt_tokens": 18,
+      "completion_tokens": 243
+    },
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 19.604,
+      "charged_tokens": 180,
+      "prompt_tokens": 24,
+      "completion_tokens": 156
+    },
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 27.181,
+      "charged_tokens": 247,
+      "prompt_tokens": 19,
+      "completion_tokens": 228
+    },
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 14.495,
+      "charged_tokens": 138,
+      "prompt_tokens": 19,
+      "completion_tokens": 119
+    },
+    {
+      "state": "failed",
+      "outcome": "error",
+      "seconds": 62.379,
+      "charged_tokens": 600,
+      "prompt_tokens": null,
+      "completion_tokens": null
+    },
+    {
+      "state": "failed",
+      "outcome": "error",
+      "seconds": 62.005,
+      "charged_tokens": 600,
+      "prompt_tokens": null,
+      "completion_tokens": null
+    },
+    {
+      "state": "succeeded",
+      "outcome": "succeeded",
+      "seconds": 23.459,
+      "charged_tokens": 217,
+      "prompt_tokens": 24,
+      "completion_tokens": 193
+    }
+  ]
+}

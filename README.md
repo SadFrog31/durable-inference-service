@@ -22,13 +22,14 @@ The [operations guide](docs/operations.md) covers individual CLI commands, upgra
 ## Architecture
 
 ```text
-infer submit ──► PostgreSQL (jobs, attempts, budget) ◄── infer worker ×N ──► provider (fake | local Ollama)
+infer submit ──► PostgreSQL (jobs, attempts, budget) ◄── infer worker ×N ──► provider: fake | local Ollama
+                                                                              | openai (any OpenAI-compatible URL)
                         ▲                                   │ optional: /metrics :9102, OTLP traces
                         │ one stats snapshot per scrape     ▼
                   infer exporter :9101 ──► Prometheus :9090 ──► Grafana :3000      Jaeger :16686
 ```
 
-PostgreSQL is the only coordinator. Workers claim a job and reserve its ceiling in one transaction, call the provider after commit, then settle with a fenced update. Observability is optional and off by default. A worker started with `INFER_METRICS_PORT` serves counters and a duration histogram derived from the same JSON events it logs. `infer exporter` publishes queue depth, lag, expired leases and budget gauges from one read-only snapshot. `OTEL_EXPORTER_OTLP_ENDPOINT` turns on one trace per claimed job (`queue.claim`, `provider.generate`, `queue.finish`) carrying only IDs, model, outcome and charge. The `observability` Compose profile starts Prometheus, a provisioned Grafana dashboard and Jaeger, all on loopback. [Setup](docs/operations.md#observability)
+PostgreSQL is the only coordinator. The `openai` provider speaks the Chat Completions API to one endpoint set by worker configuration. It defaults to local Ollama (`http://127.0.0.1:11434/v1`, free, no key). Setting `INFER_OPENAI_BASE_URL` and `INFER_OPENAI_API_KEY` points it at a hosted API, such as OpenAI or Claude's compatibility endpoint, with no code change. For that provider the ceiling and charge are tokens, and an estimated USD figure comes from a cited [price table](src/inference/prices.json). Remote endpoints require HTTPS. There's no failover, and the key never reaches the database, logs, metrics or traces. [Configuration](docs/operations.md#openai-compatible-provider) Workers claim a job and reserve its ceiling in one transaction, call the provider after commit, then settle with a fenced update. Observability is optional and off by default. A worker started with `INFER_METRICS_PORT` serves counters and a duration histogram derived from the same JSON events it logs. `infer exporter` publishes queue depth, lag, expired leases and budget gauges from one read-only snapshot. `OTEL_EXPORTER_OTLP_ENDPOINT` turns on one trace per claimed job (`queue.claim`, `provider.generate`, `queue.finish`) carrying only IDs, model, outcome and charge. The `observability` Compose profile starts Prometheus, a provisioned Grafana dashboard and Jaeger, all on loopback. [Setup](docs/operations.md#observability)
 
 ## Results
 
@@ -50,7 +51,11 @@ In a [separate local Ollama run](STATUS.md#live-observations), identical submiss
 | Metrics | 26.35 ms | 50.94 ms | −0.14 ms |
 | Metrics + tracing | 27.12 ms | 47.05 ms | +0.63 ms |
 
-This was a single run on one WSL2 machine, and the differences are within run-to-run noise. No live-model latency or dollar cost was measured: budget units are synthetic and no paid provider exists.
+This was a single run on one WSL2 machine, and the differences are within run-to-run noise.
+
+### OpenAI-compatible provider
+
+**Offline behaviour is tested, live latency is not yet measured.** The 30 tests in `tests/test_openai.py`, most against a local stub server, cover token charging, 429 requeue at zero cost, conservative charges for timeouts, 5xx and missing usage, truncation, redirects, oversized responses, refused configurations at zero cost, verified TLS for remote URLs, and that the API key never appears in the database, events, metrics or traces. **Live local run: 7 of 10 jobs succeeded.** The [live check](scripts/openai_live.py) sent 10 synthetic prompts to `qwen3.5:9b` through Ollama's OpenAI-compatible API (loopback, Windows transport, unbilled), with a 600-token ceiling per job ([raw output](docs/evidence/openai-live.json)). Successful jobs took 12.0–29.2 s, with a median of 23.4 s, and used 142 prompt and 1,236 completion tokens. The model's hidden reasoning counts as completion tokens, about 100–240 per short answer. The three failures each ran about 62 s and were charged the full 600 tokens, consistent with reasoning exhausting `max_tokens` (failure reasons are not stored). At Claude Haiku 5.5 list prices, the succeeded jobs' token counts would cost about **$0.00063**. That is an estimate only: tokenizers differ, and no paid API was called.
 
 ## Operations
 
