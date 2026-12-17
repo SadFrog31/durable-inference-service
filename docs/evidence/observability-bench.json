@@ -1,0 +1,23 @@
+{
+  "setup": "real PostgreSQL 17.9 (local Docker), fake provider, one worker",
+  "exporter": "otlp-batch",
+  "results": {
+    "off": {
+      "n": 1000,
+      "median_ms": 26.49,
+      "p95_ms": 46.62
+    },
+    "metrics": {
+      "n": 1000,
+      "median_ms": 26.35,
+      "p95_ms": 50.94,
+      "median_overhead_ms": -0.14
+    },
+    "metrics+tracing": {
+      "n": 1000,
+      "median_ms": 27.12,
+      "p95_ms": 47.05,
+      "median_overhead_ms": 0.63
+    }
+  }
+}

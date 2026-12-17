@@ -1,3 +1,14 @@
+# Observability update
+
+Optional Prometheus metrics (`INFER_METRICS_PORT`), an `infer exporter` for
+queue and budget gauges, OpenTelemetry job traces (`OTEL_EXPORTER_OTLP_ENDPOINT`)
+and an `observability` Compose profile (Prometheus, provisioned Grafana, Jaeger)
+were added. They are off by default and installed as the `observability` extra.
+With real PostgreSQL 17.9 and the fake provider, `bash scripts/check.sh` passed
+with 71 tests. `scripts/observability_smoke.py` ran 397 jobs, and PostgreSQL,
+Prometheus and Jaeger each counted 397. The overhead benchmark is in the README.
+No live Ollama run was repeated. CI now installs the extra before the offline checks.
+
 # Operations update
 
 Truncated Ollama generations (`done_reason` length) now settle as errors
