@@ -8,7 +8,7 @@ import time
 
 import psycopg
 
-from inference import metrics, queue
+from inference import metrics, queue, tracing
 
 
 class Transient(Exception):
@@ -158,9 +158,16 @@ def event(name, **fields):
 
 
 def once():
+    claim_started = time.time_ns()
     job = queue.claim()
     if not job:
         return False
+    with tracing.job_span(job, claim_started) as span:
+        _attempt(job, span)
+    return True
+
+
+def _attempt(job, span):
     fields = {"job_id": job["id"], "generation": job["generation"]}
     event("claimed", **fields)
     started = time.monotonic()
@@ -168,7 +175,8 @@ def once():
     try:
         try:
             signal.alarm(job["timeout_seconds"])
-            result, cost, metadata = generate(job)
+            with tracing.span("provider.generate"):
+                result, cost, metadata = generate(job)
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
@@ -180,17 +188,26 @@ def once():
         outcome, args = "error", ()
     else:
         outcome, args = "succeeded", (cost, result, metadata)
-    accepted = queue.finish(job, outcome, *args)
+    with tracing.span("queue.finish"):
+        accepted = queue.finish(job, outcome, *args)
     fields["duration_ms"] = round((time.monotonic() - started) * 1000, 1)
     if accepted:
         # Mirrors queue._settle: unknown usage is charged the full reservation.
         fields["charged"] = args[0] if args else job["ceiling"]
+    tracing.settle(span, outcome, accepted, fields.get("charged"))
     event("settled" if accepted else "stale", outcome=outcome, **fields)
-    return True
 
 
 def run(single):
     metrics.start_worker()
+    tracing.start()
+    try:
+        return _run(single)
+    finally:
+        tracing.shutdown()
+
+
+def _run(single):
     if single:
         return _poll(True, lambda: False)
     stop = []
