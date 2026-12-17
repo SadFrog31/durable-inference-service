@@ -8,7 +8,7 @@ import time
 
 import psycopg
 
-from inference import queue
+from inference import metrics, queue
 
 
 class Transient(Exception):
@@ -154,6 +154,7 @@ def _deadline(*_):
 
 def event(name, **fields):
     print(json.dumps({"event": name, **fields}), file=sys.stderr, flush=True)
+    metrics.observe(name, fields)
 
 
 def once():
@@ -189,6 +190,7 @@ def once():
 
 
 def run(single):
+    metrics.start_worker()
     if single:
         return _poll(True, lambda: False)
     stop = []

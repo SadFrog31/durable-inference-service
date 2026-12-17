@@ -4,7 +4,7 @@ import sys
 
 import psycopg
 
-from inference import queue, worker
+from inference import metrics, queue, worker
 
 
 def main():
@@ -23,6 +23,9 @@ def main():
     submit.add_argument("--max-attempts", type=int, default=1)
     submit.add_argument("--timeout-seconds", type=int, default=30)
     commands.add_parser("worker").add_argument("--once", action="store_true")
+    commands.add_parser(
+        "exporter", help="serve queue and budget gauges for Prometheus (loopback)"
+    ).add_argument("--port", type=int, default=9101)
     args = vars(parser.parse_args())
     command = args.pop("command")
     try:
@@ -44,6 +47,8 @@ def main():
                 data = {"cancelled": queue.cancel(args["id"])}
             case "worker":
                 data = worker.run(args["once"])
+            case "exporter":
+                data = metrics.serve_exporter(args["port"])
     except (psycopg.Error, ValueError, KeyError) as exc:
         # Database exceptions can include complete rows.
         parser.error(
