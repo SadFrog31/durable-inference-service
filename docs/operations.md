@@ -147,7 +147,8 @@ the request's `max_tokens` is what remains. Settlement:
 - 429 and connection refused requeue at zero cost. A timeout is charged in full
   and retried within the attempt cap. Other non-200 responses, including
   redirects (never followed), fail with the full charge.
-- A configuration refusal (remote HTTP, missing key, bad transport) happens
+- A configuration refusal (remote HTTP, missing key, bad transport, or a
+  `*-cloud` model on a loopback endpoint, which Ollama would proxy remotely) happens
   before any request and costs nothing.
 
 Attempt metadata records token counts, finish reason, served model, endpoint

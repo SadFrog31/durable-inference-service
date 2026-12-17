@@ -344,3 +344,21 @@ def test_windows_transport_refuses_keys_and_remote(monkeypatch, url, key):
     with patch("subprocess.run") as run, pytest.raises(openai_compat.Disabled):
         openai_compat.generate(job)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "model", ["gpt-oss:120b-cloud", "qwen3-coder:cloud", "X-CLOUD"]
+)
+def test_loopback_refuses_cloud_proxied_models(database, stub, model):
+    jid = q.submit("cloud", PROMPT, provider="openai", model=model, ceiling=200)
+    assert worker.once()
+    a = attempt(jid)
+    assert a["outcome"] == "error" and a["charged"] == 0
+    assert stub.requests == []  # nothing was sent
+
+
+def test_cloudy_names_that_are_local_still_run(database, stub):
+    stub.replies.append(completion())
+    jid = q.submit("cl", PROMPT, provider="openai", model="cloudy:7b", ceiling=200)
+    assert worker.once()
+    assert q.inspect(jid)["state"] == "succeeded"

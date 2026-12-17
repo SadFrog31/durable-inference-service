@@ -17,6 +17,7 @@ metadata, events, metrics or spans.
 import http.client
 import json
 import os
+import re
 import ssl
 import subprocess
 import urllib.parse
@@ -29,6 +30,7 @@ MAX_BYTES = 1048576
 # BPE tokenizers, plus chat-template overhead.
 PROMPT_OVERHEAD_TOKENS = 32
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+CLOUD_MODEL = re.compile(r"(^|[:\-])cloud$")
 
 
 class Disabled(ValueError):
@@ -145,6 +147,10 @@ def _count(usage, name):
 
 def generate(job):
     scheme, host, port, base, key, loopback = endpoint()
+    if loopback and CLOUD_MODEL.search(job["model"].lower()):
+        # Local Ollama can proxy "*-cloud" models to a remote service. Loopback
+        # must mean local execution, like the ollama provider's remote check.
+        raise Disabled("cloud-proxied model refused on a loopback endpoint")
     limit = completion_limit(job["prompt"], job["ceiling"])
     if limit < 1:
         raise Disabled("ceiling too small for prompt")
