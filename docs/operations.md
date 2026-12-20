@@ -175,6 +175,10 @@ INFER_LOCAL_OLLAMA=1 INFER_OPENAI_TRANSPORT=windows \
 - Every unfinished attempt holds its ceiling. A claim requires spent + held +
   ceiling <= capacity. Temporary contention leaves work queued. If even
   releasing all holds cannot help, the job fails with reason budget.
+  This failure is terminal and quiet. It creates no new attempt row (a job that
+  never ran has none) and no worker event. More budget later does not revive the
+  job, and resubmitting the identical request under its key returns the failed
+  job, so use a new key to try again.
   Settlement atomically replaces a hold with a charge between zero and its
   ceiling. Fake success costs min(1, ceiling). Each successful Ollama
   attempt costs one synthetic unit. Ollama requires a ceiling of at least

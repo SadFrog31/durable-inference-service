@@ -82,3 +82,55 @@ def test_budget_stops_retry(database):
     assert not q.claim()
     assert q.inspect(jid)["reason"] == "budget"
     assert q.balance()["spent"] == 6
+
+
+def test_unaffordable_job_fails_at_first_claim_without_an_attempt(database):
+    # Capacity is 10. A ceiling of 11 can never fit, even with every hold released.
+    big = q.submit("big", "hi", ceiling=11)
+    small = q.submit("small", "hi", ceiling=2)
+    assert q.inspect(big)["state"] == "queued"  # submit() does not reject it up front
+    ticket = q.claim()
+    assert ticket["id"] == small  # the unaffordable job is failed in the same call
+    job = q.inspect(big)
+    assert (job["state"], job["reason"], job["generation"]) == ("failed", "budget", 0)
+    assert job["attempts"] == []  # never claimed, so no attempt row
+    assert q.balance() == {"capacity": 10, "spent": 0, "held": 2}
+    # A terminal job cannot be cancelled or finished, with a stale or a made-up ticket.
+    assert not q.cancel(big)
+    for generation in (0, 1):
+        assert not q.finish({"id": big, "generation": generation}, "succeeded", 0, "x")
+    # The key still identifies the failed job, and more budget does not revive it.
+    assert q.submit("big", "hi", ceiling=11) == big
+    with q.connect() as db:
+        db.execute("UPDATE budget SET capacity = 100")
+    retry = q.submit("big-again", "hi", ceiling=11)
+    assert q.finish(ticket, "succeeded", 2, "r")
+    assert q.claim()["id"] == retry
+    assert q.inspect(big)["state"] == "failed"
+    assert q.inspect(big)["attempts"] == []
+
+
+def test_temporarily_unaffordable_job_waits_but_a_hopeless_one_fails(database):
+    hold = q.submit("hold", "hi", ceiling=6)
+    held = q.claim()
+    assert held["id"] == hold
+    wait = q.submit("wait", "hi", ceiling=5)  # fits the capacity, not the free budget
+    assert not q.claim()
+    waiting = q.inspect(wait)
+    assert (waiting["state"], waiting["reason"], waiting["attempts"]) == (
+        "queued",
+        None,
+        [],
+    )
+    assert q.finish(held, "succeeded", 1, "r")  # spent 1, so 9 remain
+    assert q.claim()["id"] == wait
+    # 10 exceeds what is left (9) whatever is held, so it fails while another job runs.
+    huge = q.submit("huge", "hi", ceiling=10)
+    assert not q.claim()
+    failed = q.inspect(huge)
+    assert (failed["state"], failed["reason"], failed["attempts"]) == (
+        "failed",
+        "budget",
+        [],
+    )
+    assert q.balance() == {"capacity": 10, "spent": 1, "held": 5}
